@@ -1,7 +1,9 @@
+import ipaddress
 import json
 import os
 import platform
 import re
+import socket
 import sys
 import traceback
 import urllib.parse
@@ -12,8 +14,8 @@ from fastapi import BackgroundTasks, Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import service_control
-from .config import APP_VERSION, CLIENT_DIST, HOST, PORT
+from . import auth, dingtalk, qiniu_upload, service_control
+from .config import APP_VERSION, CLIENT_DIST, HOST, LOCAL_URL_HOST, PORT
 from .db import store
 from .directories import (
     create_directory,
@@ -24,6 +26,8 @@ from .errors import ApiError
 from .runner import (
     GitPreflightError,
     RunConflictError,
+    RunNotRunningError,
+    cancel_run,
     get_run_with_live_log,
     has_active_runs,
     is_project_running,
@@ -35,16 +39,45 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
-LOCAL_HOST_PATTERN = re.compile(
-    r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
-    re.IGNORECASE,
-)
+def _host_allowed(host_header: str) -> bool:
+    host = host_header.strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        end = host.find("]")
+        name = host[1:end] if end != -1 else host
+    else:
+        name = host.split(":", 1)[0] if ":" in host else host
+    name = name.rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    hostname = socket.gethostname().lower().rstrip(".")
+    if hostname and (name == hostname or name.startswith(f"{hostname}.")):
+        return True
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private
+
+
+def _lan_ip() -> str | None:
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("8.8.8.8", 80))
+            return probe.getsockname()[0]
+        finally:
+            probe.close()
+    except OSError:
+        return None
 MAX_JSON_BODY = 1024 * 1024
 WINDOWS_RESERVED_NAME = re.compile(
     r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$",
     re.IGNORECASE,
 )
 CONFIG_MODES = {"all", "default", "defaultAndCjf"}
+OPEN_API_PATHS = {"/api/auth/login", "/api/health"}
 DIST_ROOT = CLIENT_DIST.resolve()
 INDEX_FILE = DIST_ROOT / "index.html"
 
@@ -57,11 +90,26 @@ async def lifespan(_app: FastAPI):
             f"[packforge] Marked {interrupted} interrupted run(s) as failed.",
             flush=True,
         )
+    interrupted_uploads = store.mark_interrupted_uploads()
+    if interrupted_uploads > 0:
+        print(
+            f"[packforge] Marked {interrupted_uploads} interrupted upload(s) "
+            "as failed.",
+            flush=True,
+        )
+    auth.ensure_default_admin()
     print(
-        f"[packforge] Local service started: http://{HOST}:{PORT} "
+        f"[packforge] Local service started: http://{LOCAL_URL_HOST}:{PORT} "
         f"(Python {platform.python_version()})",
         flush=True,
     )
+    if HOST in ("0.0.0.0", "::"):
+        lan_ip = _lan_ip()
+        if lan_ip:
+            print(
+                f"[packforge] LAN access: http://{lan_ip}:{PORT}",
+                flush=True,
+            )
     yield
     store.close()
     print("\n[packforge] Service stopped.", flush=True)
@@ -80,14 +128,23 @@ app = FastAPI(
 @app.middleware("http")
 async def local_guards(request: Request, call_next):
     host = request.headers.get("host", "")
-    if not LOCAL_HOST_PATTERN.match(host):
+    if not _host_allowed(host):
         return JSONResponse(
-            {"error": "仅允许通过本机地址访问"},
+            {"error": "仅允许通过本机或局域网地址访问"},
             status_code=403,
         )
 
     path = request.url.path
     if path.startswith("/api"):
+        if path not in OPEN_API_PATHS:
+            token = request.cookies.get(auth.COOKIE_NAME)
+            user = auth.session_user(token)
+            if user is None:
+                return JSONResponse({"error": "请先登录"}, status_code=401)
+            request.state.user = user
+        else:
+            request.state.user = None
+
         mutating = request.method not in ("GET", "HEAD", "OPTIONS")
         guarded = mutating or path.startswith("/api/fs")
         if guarded and request.headers.get("x-packforge-client") != "web":
@@ -146,6 +203,21 @@ def _validate_release_prefix(name: str) -> str:
     return name
 
 
+def _validate_inner_folder(name: str) -> str:
+    if not name:
+        return ""
+    if len(name) > 120:
+        raise ApiError(400, "解压文件夹名不能超过 120 个字符")
+    if name in (".", "..") or re.search(r"[\\/\x00]", name):
+        raise ApiError(400, "解压文件夹名不能包含路径分隔符")
+    if os.name == "nt" and (
+        re.search(r'[<>:"|?*\x00-\x1f]|[. ]$', name)
+        or WINDOWS_RESERVED_NAME.match(name)
+    ):
+        raise ApiError(400, "解压文件夹名包含 Windows 不支持的字符")
+    return name
+
+
 def _validate_release_suffix(name: str) -> str:
     if not name:
         raise ApiError(400, "请填写打包文件名后缀")
@@ -180,6 +252,7 @@ def _read_project_input(body: Any) -> dict[str, str]:
     output_dir = _read_string(body, "outputDir").strip()
     release_name = _strip_zip_suffix(_read_string(body, "releaseName"))
     release_suffix = _strip_zip_suffix(_read_string(body, "releaseSuffix"))
+    inner_folder = _read_string(body, "innerFolder").strip()
     extra_dir = _read_string(body, "extraDir").strip()
     config_mode = body.get("configMode")
     if config_mode is None:
@@ -213,6 +286,7 @@ def _read_project_input(body: Any) -> dict[str, str]:
     ):
         raise ApiError(400, "打包参数只能包含字母、数字、点、下划线和短横线")
     release_name = _validate_release_prefix(release_name)
+    inner_folder = _validate_inner_folder(inner_folder)
     if release_suffix:
         release_suffix = _validate_release_suffix(release_suffix)
     if (
@@ -232,6 +306,7 @@ def _read_project_input(body: Any) -> dict[str, str]:
         "outputDir": output_dir,
         "releaseName": release_name,
         "releaseSuffix": release_suffix,
+        "innerFolder": inner_folder,
         "extraDir": extra_dir,
         "configMode": config_mode,
     }
@@ -294,12 +369,103 @@ async def health():
     }
 
 
+@app.post("/api/auth/login")
+async def auth_login(request: Request):
+    body = await _read_json_object(request)
+    user, token = auth.login(
+        _read_string(body, "username").strip(),
+        _read_string(body, "password"),
+    )
+    response = JSONResponse({"user": user})
+    response.set_cookie(
+        auth.COOKIE_NAME,
+        token,
+        max_age=int(auth.SESSION_TTL.total_seconds()),
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/auth/logout", status_code=204)
+async def auth_logout(request: Request):
+    auth.logout(request.cookies.get(auth.COOKIE_NAME))
+    response = Response(status_code=204)
+    response.delete_cookie(auth.COOKIE_NAME, path="/")
+    return response
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    return request.state.user
+
+
+def _require_admin(request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        raise ApiError(401, "请先登录")
+    if not user["isAdmin"]:
+        raise ApiError(403, "仅超级管理员可以管理账号")
+    return user
+
+
+@app.get("/api/users")
+async def list_accounts(request: Request):
+    _require_admin(request)
+    return [auth.public_user(user) for user in store.list_users()]
+
+
+@app.post("/api/users", status_code=201)
+async def create_account(request: Request):
+    _require_admin(request)
+    body = await _read_json_object(request)
+    return auth.create_user(
+        _read_string(body, "username"),
+        _read_string(body, "password"),
+    )
+
+
+@app.put("/api/users/{user_id}")
+async def update_account(user_id: str, request: Request):
+    _require_admin(request)
+    body = await _read_json_object(request)
+    enabled = body.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ApiError(400, "账号状态参数不正确")
+    return auth.update_user(
+        user_id,
+        _read_string(body, "username"),
+        enabled,
+    )
+
+
+@app.delete("/api/users/{user_id}", status_code=204)
+async def delete_account(user_id: str, request: Request):
+    _require_admin(request)
+    auth.delete_user(user_id)
+    return Response(status_code=204)
+
+
+@app.post("/api/users/{user_id}/password")
+async def reset_account_password(user_id: str, request: Request):
+    operator = _require_admin(request)
+    body = await _read_json_object(request)
+    return auth.reset_password(
+        target_id=user_id,
+        operator=operator,
+        password=_read_string(body, "password"),
+        current_password=_read_string(body, "currentPassword"),
+        current_token=request.cookies.get(auth.COOKIE_NAME),
+    )
+
+
 @app.post("/api/service/stop", status_code=202)
 def stop_service(background: BackgroundTasks):
     if not service_control.is_available():
         raise ApiError(503, "服务控制仅在桌面启动模式下可用")
-    if has_active_runs():
-        raise ApiError(409, "有打包任务正在运行，请等待完成后再操作")
+    if has_active_runs() or qiniu_upload.has_active_uploads():
+        raise ApiError(409, "有打包或上传任务正在进行，请等待完成后再操作")
     if not service_control.begin_stop():
         raise ApiError(409, "服务正在停止")
     background.add_task(service_control.schedule_stop)
@@ -310,8 +476,8 @@ def stop_service(background: BackgroundTasks):
 def restart_service(background: BackgroundTasks):
     if not service_control.is_available():
         raise ApiError(503, "服务控制仅在桌面启动模式下可用")
-    if has_active_runs():
-        raise ApiError(409, "有打包任务正在运行，请等待完成后再操作")
+    if has_active_runs() or qiniu_upload.has_active_uploads():
+        raise ApiError(409, "有打包或上传任务正在进行，请等待完成后再操作")
     if not service_control.begin_stop():
         raise ApiError(409, "服务正在停止")
     try:
@@ -416,12 +582,16 @@ def begin_run(
             project = updated
         run_project = {**project, "releaseSuffix": suffix}
 
+    upload_after = payload.get("upload", False)
+    if not isinstance(upload_after, bool):
+        raise ApiError(400, "上传参数不正确")
+
     try:
         prepare_git_branch(project["projectDir"], project["branch"])
     except GitPreflightError as error:
         raise ApiError(400, str(error)) from error
     try:
-        return start_run(run_project)
+        return start_run(run_project, upload_after=upload_after)
     except RunConflictError as error:
         raise ApiError(409, str(error)) from error
 
@@ -431,7 +601,53 @@ async def get_run(run_id: str):
     run = get_run_with_live_log(run_id)
     if run is None:
         raise ApiError(404, "运行记录不存在")
+    upload_progress = qiniu_upload.get_upload_progress(run_id)
+    if upload_progress is not None:
+        run["uploadProgress"] = upload_progress
     return run
+
+
+@app.post("/api/runs/{run_id}/upload", status_code=202)
+def upload_run_archive(run_id: str):
+    return qiniu_upload.start_upload(run_id)
+
+
+@app.post("/api/runs/{run_id}/cancel", status_code=202)
+def cancel_active_run(run_id: str):
+    try:
+        cancel_run(run_id)
+    except RunNotRunningError as error:
+        raise ApiError(409, str(error)) from error
+    return {"ok": True}
+
+
+@app.get("/api/settings/qiniu")
+async def get_qiniu_settings():
+    return qiniu_upload.status()
+
+
+@app.put("/api/settings/qiniu")
+async def update_qiniu_settings(request: Request):
+    body = await _read_json_object(request)
+    return qiniu_upload.save(body)
+
+
+@app.get("/api/settings/dingtalk")
+async def get_dingtalk_settings():
+    return dingtalk.status()
+
+
+@app.put("/api/settings/dingtalk")
+async def update_dingtalk_settings(request: Request):
+    body = await _read_json_object(request)
+    return dingtalk.save(body)
+
+
+@app.post("/api/settings/dingtalk/test")
+async def test_dingtalk_settings(request: Request):
+    body = await _read_json_object(request)
+    dingtalk.test(body)
+    return {"ok": True}
 
 
 @app.get("/api/runs/{run_id}/archive")

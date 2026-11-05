@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS projects (
   output_dir TEXT NOT NULL,
   release_name TEXT NOT NULL DEFAULT '',
   release_suffix TEXT NOT NULL DEFAULT '',
+  inner_folder TEXT NOT NULL DEFAULT 'dist_for_client',
   extra_dir TEXT NOT NULL DEFAULT '',
   config_mode TEXT NOT NULL DEFAULT 'all',
   created_at TEXT NOT NULL,
@@ -40,11 +41,38 @@ CREATE TABLE IF NOT EXISTS runs (
   log TEXT NOT NULL DEFAULT '',
   archive_path TEXT,
   archive_size INTEGER,
-  error TEXT
+  error TEXT,
+  upload_status TEXT,
+  upload_url TEXT,
+  upload_key TEXT,
+  upload_error TEXT,
+  uploaded_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_project_started
   ON runs(project_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  password_hash TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
 """
 
 
@@ -67,6 +95,7 @@ def _to_project(row: sqlite3.Row) -> dict[str, Any]:
         "outputDir": row["output_dir"],
         "releaseName": row["release_name"],
         "releaseSuffix": row["release_suffix"],
+        "innerFolder": row["inner_folder"],
         "extraDir": row["extra_dir"],
         "configMode": row["config_mode"],
         "createdAt": row["created_at"],
@@ -86,11 +115,30 @@ def _to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
         "archiveName": os.path.basename(archive_path) if archive_path else None,
         "archiveSize": row["archive_size"],
         "error": row["error"],
+        "uploadStatus": row["upload_status"],
+        "uploadUrl": row["upload_url"],
+        "uploadedAt": row["uploaded_at"],
     }
 
 
 def _to_run(row: sqlite3.Row) -> dict[str, Any]:
-    return {**_to_run_summary(row), "log": row["log"]}
+    return {
+        **_to_run_summary(row),
+        "log": row["log"],
+        "uploadError": row["upload_error"],
+    }
+
+
+def _to_user(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "passwordHash": row["password_hash"],
+        "isAdmin": bool(row["is_admin"]),
+        "enabled": bool(row["enabled"]),
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
 
 
 class Store:
@@ -105,6 +153,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
         self._ensure_project_columns()
+        self._ensure_run_columns()
         self._db.commit()
 
     def _ensure_project_columns(self) -> None:
@@ -126,6 +175,11 @@ class Store:
             self._db.execute(
                 "ALTER TABLE projects "
                 "ADD COLUMN extra_dir TEXT NOT NULL DEFAULT ''"
+            )
+        if "inner_folder" not in columns:
+            self._db.execute(
+                "ALTER TABLE projects "
+                "ADD COLUMN inner_folder TEXT NOT NULL DEFAULT ''"
             )
         if "config_mode" not in columns:
             self._db.execute(
@@ -163,6 +217,23 @@ class Store:
                             (match.group(1), row["id"]),
                         )
 
+    def _ensure_run_columns(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._db.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        for column in (
+            "upload_status",
+            "upload_url",
+            "upload_key",
+            "upload_error",
+            "uploaded_at",
+        ):
+            if column not in columns:
+                self._db.execute(
+                    f"ALTER TABLE runs ADD COLUMN {column} TEXT"
+                )
+
     def mark_interrupted_runs(self) -> int:
         with self._lock:
             cursor = self._db.execute(
@@ -181,6 +252,85 @@ class Store:
             )
             self._db.commit()
             return cursor.rowcount
+
+    def mark_interrupted_uploads(self) -> int:
+        with self._lock:
+            cursor = self._db.execute(
+                """
+                UPDATE runs
+                SET upload_status = 'failed',
+                    upload_error = COALESCE(upload_error, '服务重启，上传中断')
+                WHERE upload_status = 'uploading'
+                """
+            )
+            self._db.commit()
+            return cursor.rowcount
+
+    def get_settings(self) -> dict[str, str]:
+        with self._lock:
+            rows = self._db.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def set_settings(self, values: dict[str, str]) -> None:
+        with self._lock:
+            self._db.executemany(
+                """
+                INSERT INTO settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                list(values.items()),
+            )
+            self._db.commit()
+
+    def begin_run_upload(self, run_id: str) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                UPDATE runs
+                SET upload_status = 'uploading', upload_error = NULL,
+                    upload_url = NULL, upload_key = NULL, uploaded_at = NULL
+                WHERE id = ?
+                """,
+                (run_id,),
+            )
+            self._db.commit()
+
+    def finish_run_upload(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        upload_url: str | None,
+        upload_key: str | None,
+        upload_error: str | None,
+        uploaded_at: str | None,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                UPDATE runs
+                SET upload_status = ?, upload_url = ?, upload_key = ?,
+                    upload_error = ?, uploaded_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    upload_url,
+                    upload_key,
+                    upload_error,
+                    uploaded_at,
+                    run_id,
+                ),
+            )
+            self._db.commit()
+
+    def append_run_log(self, run_id: str, text: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE runs SET log = COALESCE(log, '') || ? WHERE id = ?",
+                (text, run_id),
+            )
+            self._db.commit()
 
     def list_projects(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -246,8 +396,8 @@ class Store:
                 INSERT INTO projects
                   (id, name, project_dir, build_param, git_branch,
                    package_dir, output_dir, release_name, release_suffix,
-                   extra_dir, config_mode, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   inner_folder, extra_dir, config_mode, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
@@ -259,6 +409,7 @@ class Store:
                     project["outputDir"],
                     project["releaseName"],
                     project["releaseSuffix"],
+                    project["innerFolder"],
                     project["extraDir"],
                     project["configMode"],
                     now,
@@ -279,8 +430,8 @@ class Store:
                 UPDATE projects
                 SET name = ?, project_dir = ?, build_param = ?,
                     git_branch = ?, package_dir = ?, output_dir = ?,
-                    release_name = ?, release_suffix = ?, extra_dir = ?,
-                    config_mode = ?, updated_at = ?
+                    release_name = ?, release_suffix = ?, inner_folder = ?,
+                    extra_dir = ?, config_mode = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -292,6 +443,7 @@ class Store:
                     project["outputDir"],
                     project["releaseName"],
                     project["releaseSuffix"],
+                    project["innerFolder"],
                     project["extraDir"],
                     project["configMode"],
                     iso_now(),
@@ -314,7 +466,8 @@ class Store:
             rows = self._db.execute(
                 """
                 SELECT id, project_id, status, started_at, finished_at,
-                       exit_code, archive_path, archive_size, error
+                       exit_code, archive_path, archive_size, error,
+                       upload_status, upload_url, uploaded_at
                 FROM runs
                 WHERE project_id = ?
                 ORDER BY started_at DESC, rowid DESC
@@ -389,6 +542,145 @@ class Store:
         run = self.get_run(run_id)
         assert run is not None
         return run
+
+    def find_user_by_username(self, username: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
+        return _to_user(row) if row else None
+
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+        return _to_user(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT * FROM users
+                ORDER BY is_admin DESC, created_at ASC, rowid ASC
+                """
+            ).fetchall()
+        return [_to_user(row) for row in rows]
+
+    def find_admin(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM users WHERE is_admin = 1 LIMIT 1"
+            ).fetchone()
+        return _to_user(row) if row else None
+
+    def create_user(
+        self, username: str, password_hash: str, is_admin: bool = False
+    ) -> dict[str, Any]:
+        user_id = str(uuid.uuid4())
+        now = iso_now()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO users
+                  (id, username, password_hash, is_admin, enabled,
+                   created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                """,
+                (user_id, username, password_hash, 1 if is_admin else 0, now, now),
+            )
+            self._db.commit()
+        user = self.get_user(user_id)
+        assert user is not None
+        return user
+
+    def update_user(
+        self, user_id: str, *, username: str, enabled: bool
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            cursor = self._db.execute(
+                """
+                UPDATE users
+                SET username = ?, enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (username, 1 if enabled else 0, iso_now(), user_id),
+            )
+            self._db.commit()
+        return self.get_user(user_id) if cursor.rowcount > 0 else None
+
+    def delete_user(self, user_id: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM users WHERE id = ?", (user_id,)
+            )
+            self._db.commit()
+            return cursor.rowcount > 0
+
+    def update_user_password(self, user_id: str, password_hash: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (password_hash, iso_now(), user_id),
+            )
+            self._db.commit()
+
+    def create_session(
+        self, token: str, user_id: str, expires_at: str
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO sessions (token, user_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (token, user_id, iso_now(), expires_at),
+            )
+            self._db.commit()
+
+    def get_session_user(self, token: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                """
+                SELECT s.expires_at, u.*
+                FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token = ?
+                """,
+                (token,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {**_to_user(row), "expiresAt": row["expires_at"]}
+
+    def delete_session(self, token: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "DELETE FROM sessions WHERE token = ?", (token,)
+            )
+            self._db.commit()
+
+    def delete_user_sessions(
+        self, user_id: str, except_token: str | None = None
+    ) -> None:
+        with self._lock:
+            if except_token:
+                self._db.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token != ?",
+                    (user_id, except_token),
+                )
+            else:
+                self._db.execute(
+                    "DELETE FROM sessions WHERE user_id = ?", (user_id,)
+                )
+            self._db.commit()
+
+    def delete_expired_sessions(self, now: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?", (now,)
+            )
+            self._db.commit()
 
     def close(self) -> None:
         with self._lock:

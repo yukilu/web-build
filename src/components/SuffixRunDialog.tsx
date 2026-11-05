@@ -9,26 +9,30 @@ type SuffixRunDialogProps = {
   open: boolean;
   initialSuffix: string;
   busy: boolean;
+  uploadReady: boolean;
   onCancel: () => void;
-  onConfirm: (suffix: string) => void;
+  onConfirm: (suffix: string, uploadAfter: boolean) => void;
 };
 
 export function SuffixRunDialog({
   open,
   initialSuffix,
   busy,
+  uploadReady,
   onCancel,
   onConfirm,
 }: SuffixRunDialogProps) {
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [suffix, setSuffix] = useState(initialSuffix);
+  const [uploadAfter, setUploadAfter] = useState(false);
 
   useEffect(() => {
     if (!open) {
       return;
     }
     setSuffix(initialSuffix);
+    setUploadAfter(true);
     const timer = window.setTimeout(() => inputRef.current?.select(), 40);
     return () => window.clearTimeout(timer);
   }, [open, initialSuffix]);
@@ -70,7 +74,7 @@ export function SuffixRunDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (!busy && cleanSuffix && !suffixError) {
-            onConfirm(cleanSuffix);
+            onConfirm(cleanSuffix, uploadAfter && uploadReady);
           }
         }}
       >
@@ -133,6 +137,24 @@ export function SuffixRunDialog({
             <p className="mt-1.5 text-sm text-rose-600">{suffixError}</p>
           )}
         </div>
+
+        <label
+          className={`mt-3 flex items-center gap-2 text-sm ${
+            uploadReady ? "text-slate-600" : "text-slate-400"
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={uploadAfter && uploadReady}
+            onChange={(event) => setUploadAfter(event.target.checked)}
+            disabled={busy || !uploadReady}
+            className="size-4 shrink-0 rounded border-slate-300 accent-orange-600"
+          />
+          上传七牛云
+          <span className="text-slate-400">
+            {uploadReady ? "打包成功后自动上传" : "请先在七牛云设置中完成配置"}
+          </span>
+        </label>
 
         <div className="mt-6 flex justify-end gap-2">
           <button

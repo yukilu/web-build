@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BellRing,
   ChevronRight,
   CircleAlert,
+  CircleStop,
+  CloudCog,
+  CloudUpload,
   FolderOpen,
   LoaderCircle,
   PackagePlus,
@@ -16,15 +20,24 @@ import {
   SquareTerminal,
 } from "lucide-react";
 import type {
+  DingtalkSettings,
+  DingtalkSettingsInput,
   Project,
   ProjectSummary,
+  QiniuSettings,
+  QiniuSettingsInput,
   Run,
   RunSummary,
+  SessionUser,
 } from "../shared/types";
 import { api } from "./api";
+import { AccountsPage } from "./components/AccountsPage";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { DingtalkSettingsDialog } from "./components/DingtalkSettingsDialog";
+import { LoginPage } from "./components/LoginPage";
 import { LogTerminal } from "./components/LogTerminal";
 import { ProjectEditor } from "./components/ProjectEditor";
+import { QiniuSettingsDialog } from "./components/QiniuSettingsDialog";
 import { RunHistory } from "./components/RunHistory";
 import { SuffixRunDialog } from "./components/SuffixRunDialog";
 import { Sidebar } from "./components/Sidebar";
@@ -44,8 +57,12 @@ import {
 
 type Mode = "welcome" | "create" | "edit";
 type WorkspaceTab = "activity" | "config";
+type AppView = "workspace" | "accounts";
 
 const ACTIVE_TAB_KEY = "packforge.activeTab";
+const SELECTED_PROJECT_KEY = "packforge.selectedProject";
+const PACK_BUTTON_CLASS =
+  "grid size-9 shrink-0 place-items-center rounded-xl border border-orange-200 bg-white text-orange-600 shadow-sm transition hover:-translate-y-0.5 hover:border-orange-300 hover:bg-orange-50 active:translate-y-0 disabled:translate-y-0 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-100 disabled:shadow-none";
 
 type ConfirmRequest = {
   title: string;
@@ -94,10 +111,17 @@ function toRunSummary(run: Run): RunSummary {
     archiveName: run.archiveName,
     archiveSize: run.archiveSize,
     error: run.error,
+    uploadStatus: run.uploadStatus,
+    uploadUrl: run.uploadUrl,
+    uploadedAt: run.uploadedAt,
   };
 }
 
 export default function App() {
+  const [session, setSession] = useState<SessionUser | null | undefined>(
+    undefined,
+  );
+  const [view, setView] = useState<AppView>("workspace");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [mode, setMode] = useState<Mode>("welcome");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
@@ -111,7 +135,13 @@ export default function App() {
   });
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(SELECTED_PROJECT_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [form, setForm] = useState<ProjectFormState>({ ...EMPTY_PROJECT_FORM });
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -131,12 +161,20 @@ export default function App() {
   const [restarting, setRestarting] = useState(false);
   const [suffixDialogOpen, setSuffixDialogOpen] = useState(false);
   const [startSuffix, setStartSuffix] = useState("");
+  const [qiniuDialogOpen, setQiniuDialogOpen] = useState(false);
+  const [qiniuSettings, setQiniuSettings] = useState<QiniuSettings | null>(null);
+  const [qiniuSaving, setQiniuSaving] = useState(false);
+  const [dingtalkDialogOpen, setDingtalkDialogOpen] = useState(false);
+  const [dingtalkSettings, setDingtalkSettings] =
+    useState<DingtalkSettings | null>(null);
+  const [dingtalkSaving, setDingtalkSaving] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const runsRequestRef = useRef(0);
   const runRequestRef = useRef(0);
   const toastIdRef = useRef(0);
   const bootStartedRef = useRef(false);
+  const autoUploadRunRef = useRef<string | null>(null);
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedId) ?? null,
@@ -183,6 +221,18 @@ export default function App() {
       // Persisting the tab is optional when storage is unavailable.
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    try {
+      if (selectedId) {
+        window.localStorage.setItem(SELECTED_PROJECT_KEY, selectedId);
+      } else {
+        window.localStorage.removeItem(SELECTED_PROJECT_KEY);
+      }
+    } catch {
+      // Persisting the selection is optional when storage is unavailable.
+    }
+  }, [selectedId]);
 
   useEffect(() => {
     document.title =
@@ -320,18 +370,31 @@ export default function App() {
     setBooting(true);
     setBootError(null);
     try {
-      const [health, list] = await Promise.all([
+      const [health, list, qiniu] = await Promise.all([
         api.health(),
         api.listProjects(),
+        api.getQiniuSettings().catch(() => null),
       ]);
       setOnline(health.ok);
+      if (qiniu) {
+        setQiniuSettings(qiniu);
+      }
       setProjects(list);
       const activeProject = list.find(
         (project) => project.lastRun?.status === "running",
       );
       setRunningProjectId(activeProject?.id ?? null);
       if (list.length > 0) {
-        applyProject(list[list.length - 1]);
+        let savedId: string | null = null;
+        try {
+          savedId = window.localStorage.getItem(SELECTED_PROJECT_KEY);
+        } catch {
+          savedId = null;
+        }
+        const savedProject = savedId
+          ? list.find((project) => project.id === savedId)
+          : null;
+        applyProject(savedProject ?? list[list.length - 1]);
       } else {
         resetWorkspace();
       }
@@ -343,13 +406,70 @@ export default function App() {
     }
   }, [applyProject, resetWorkspace]);
 
+  const endSession = useCallback(() => {
+    bootStartedRef.current = false;
+    setSession(null);
+    setView("workspace");
+    setProjects([]);
+    setBootError(null);
+    setBooting(true);
+    resetWorkspace();
+  }, [resetWorkspace]);
+
   useEffect(() => {
+    let cancelled = false;
+    api
+      .me()
+      .then((user) => {
+        if (!cancelled) {
+          setSession(user);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSession(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      endSession();
+    };
+    window.addEventListener("packforge:unauthorized", handleUnauthorized);
+    return () =>
+      window.removeEventListener(
+        "packforge:unauthorized",
+        handleUnauthorized,
+      );
+  }, [endSession]);
+
+  useEffect(() => {
+    if (!session) {
+      return;
+    }
     if (bootStartedRef.current) {
       return;
     }
     bootStartedRef.current = true;
     void bootstrap();
-  }, [bootstrap]);
+  }, [session, bootstrap]);
+
+  const handleLoginSuccess = useCallback((user: SessionUser) => {
+    setSession(user);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // The local session is cleared even if the server session expired.
+    }
+    endSession();
+  }, [endSession]);
 
   useEffect(() => {
     if (
@@ -367,6 +487,7 @@ export default function App() {
     runRequestRef.current += 1;
     const seedProject =
       selectedProject ?? projects[projects.length - 1] ?? null;
+    setView("workspace");
     setMode("create");
     setActiveTab("config");
     setSelectedId(null);
@@ -465,6 +586,7 @@ export default function App() {
       if (busy) {
         return;
       }
+      setView("workspace");
       if (mode === "edit" && selectedId === project.id) {
         return;
       }
@@ -555,7 +677,7 @@ export default function App() {
   }, [canSave, saveProject, saving, starting]);
 
   const startPackaging = useCallback(
-    async (suffix?: string) => {
+    async (suffix?: string, uploadAfter = false) => {
       if (saving || starting || anyProjectRunning) {
         return;
       }
@@ -574,7 +696,10 @@ export default function App() {
 
       setStarting(true);
       try {
-        const run = await api.startRun(project.id, suffix);
+        const run = await api.startRun(project.id, suffix, uploadAfter);
+        if (uploadAfter) {
+          autoUploadRunRef.current = run.id;
+        }
         const summary = toRunSummary(run);
         setRuns((previous) => [
           summary,
@@ -599,7 +724,14 @@ export default function App() {
         if (suffix) {
           setForm((previous) => ({ ...previous, releaseSuffix: suffix }));
         }
-        notify("info", suffix ? "带后缀打包任务已启动" : "打包任务已启动");
+        notify(
+          "info",
+          uploadAfter
+            ? "打包任务已启动，完成后自动上传七牛云"
+            : suffix
+              ? "带后缀打包任务已启动"
+              : "打包任务已启动",
+        );
       } catch (error) {
         notify("error", errorMessage(error));
         void loadRuns(project.id);
@@ -653,16 +785,124 @@ export default function App() {
   ]);
 
   const handleConfirmSuffixStart = useCallback(
-    (suffix: string) => {
+    (suffix: string, uploadAfter: boolean) => {
       const validation = validateReleaseSuffix(suffix);
       if (validation) {
         notify("error", validation);
         return;
       }
-      void startPackaging(normalizeReleaseName(suffix));
+      void startPackaging(normalizeReleaseName(suffix), uploadAfter);
     },
     [notify, startPackaging],
   );
+
+  const openQiniuSettings = useCallback(async () => {
+    try {
+      setQiniuSettings(await api.getQiniuSettings());
+    } catch (error) {
+      notify("error", errorMessage(error));
+    }
+    setQiniuDialogOpen(true);
+  }, [notify]);
+
+  const openDingtalkSettings = useCallback(async () => {
+    try {
+      setDingtalkSettings(await api.getDingtalkSettings());
+    } catch (error) {
+      notify("error", errorMessage(error));
+    }
+    setDingtalkDialogOpen(true);
+  }, [notify]);
+
+  const handleSaveDingtalk = useCallback(
+    async (input: DingtalkSettingsInput) => {
+      setDingtalkSaving(true);
+      try {
+        const saved = await api.saveDingtalkSettings(input);
+        setDingtalkSettings(saved);
+        setDingtalkDialogOpen(false);
+        notify("success", "通知设置已保存");
+      } catch (error) {
+        notify("error", errorMessage(error));
+      } finally {
+        setDingtalkSaving(false);
+      }
+    },
+    [notify],
+  );
+
+  const handleTestDingtalk = useCallback(
+    async (input: DingtalkSettingsInput): Promise<boolean> => {
+      try {
+        await api.testDingtalkSettings(input);
+        notify("success", "测试消息已发送，请查看钉钉群");
+        return true;
+      } catch (error) {
+        notify("error", errorMessage(error));
+        return false;
+      }
+    },
+    [notify],
+  );
+
+  const handleSaveQiniu = useCallback(
+    async (input: QiniuSettingsInput) => {
+      setQiniuSaving(true);
+      try {
+        const saved = await api.saveQiniuSettings(input);
+        setQiniuSettings(saved);
+        setQiniuDialogOpen(false);
+        notify("success", "七牛云配置已保存");
+      } catch (error) {
+        notify("error", errorMessage(error));
+      } finally {
+        setQiniuSaving(false);
+      }
+    },
+    [notify],
+  );
+
+  const handleCancelRun = useCallback(() => {
+    const run = selectedRun;
+    if (!run || run.status !== "running") {
+      return;
+    }
+    requestConfirmation({
+      title: "中止当前任务？",
+      description:
+        "构建进程会被立即终止，本次任务将标记为失败；输出的临时文件会被清理，已生成的 ZIP 不受影响。",
+      confirmLabel: "中止任务",
+      destructive: true,
+      action: async () => {
+        await api.cancelRun(run.id);
+        notify("info", "已发送中止指令");
+      },
+    });
+  }, [notify, requestConfirmation, selectedRun]);
+
+  const handleStartWithUpload = useCallback(() => {
+    if (saving || starting) {
+      return;
+    }
+    if (anyProjectRunning) {
+      notify("info", "已有项目正在运行，请等待完成后再开始");
+      return;
+    }
+    if (!qiniuSettings?.configured) {
+      notify("info", "请先配置七牛云 AccessKey、SecretKey、Bucket 和访问域名");
+      void openQiniuSettings();
+      return;
+    }
+    void startPackaging(undefined, true);
+  }, [
+    anyProjectRunning,
+    notify,
+    openQiniuSettings,
+    qiniuSettings,
+    saving,
+    startPackaging,
+    starting,
+  ]);
 
   const handleSelectRun = useCallback(
     (runId: string) => {
@@ -734,7 +974,11 @@ export default function App() {
   }, [confirmBusy, confirmRequest, notify]);
 
   useEffect(() => {
-    if (selectedRun?.status !== "running") {
+    if (
+      !selectedRun ||
+      (selectedRun.status !== "running" &&
+        selectedRun.uploadStatus !== "uploading")
+    ) {
       return;
     }
     const runId = selectedRun.id;
@@ -742,6 +986,9 @@ export default function App() {
     let disposed = false;
     let failures = 0;
     let timer = 0;
+    let lastRunStatus = selectedRun.status;
+    let lastUploadStatus = selectedRun.uploadStatus ?? null;
+    let uploadWait = autoUploadRunRef.current === runId ? 8 : 0;
 
     const poll = async () => {
       try {
@@ -750,6 +997,11 @@ export default function App() {
           return;
         }
         failures = 0;
+        const previousRunStatus = lastRunStatus;
+        const previousUploadStatus = lastUploadStatus;
+        lastRunStatus = updated.status;
+        lastUploadStatus = updated.uploadStatus ?? null;
+
         setSelectedRun((previous) =>
           previous && previous.id === runId ? updated : previous,
         );
@@ -765,9 +1017,7 @@ export default function App() {
               : project,
           ),
         );
-        if (updated.status !== "running") {
-          disposed = true;
-          window.clearInterval(timer);
+        if (previousRunStatus === "running" && updated.status !== "running") {
           setRunningProjectId((previous) =>
             previous === projectId ? null : previous,
           );
@@ -784,6 +1034,32 @@ export default function App() {
               "error",
               updated.error ? `打包失败：${updated.error}` : "打包失败，请查看日志",
             );
+          }
+        }
+        if (
+          previousUploadStatus === "uploading" &&
+          lastUploadStatus !== "uploading"
+        ) {
+          if (lastUploadStatus === "success") {
+            notify("success", "已上传到七牛云，可在控制台底部复制地址");
+          } else if (lastUploadStatus === "failed") {
+            notify(
+              "error",
+              updated.uploadError
+                ? `上传失败：${updated.uploadError}`
+                : "上传失败，请重试",
+            );
+          }
+        }
+        if (updated.status !== "running" && lastUploadStatus !== "uploading") {
+          if (uploadWait > 0 && lastUploadStatus === null) {
+            uploadWait -= 1;
+          } else {
+            disposed = true;
+            window.clearInterval(timer);
+            if (autoUploadRunRef.current === runId) {
+              autoUploadRunRef.current = null;
+            }
           }
         }
       } catch {
@@ -805,7 +1081,13 @@ export default function App() {
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [notify, refreshProjects, selectedRun?.id, selectedRun?.status]);
+  }, [
+    notify,
+    refreshProjects,
+    selectedRun?.id,
+    selectedRun?.status,
+    selectedRun?.uploadStatus,
+  ]);
 
   useEffect(() => {
     if (!anyProjectRunning) {
@@ -834,7 +1116,11 @@ export default function App() {
     };
   }, [anyProjectRunning, refreshProjects]);
 
-  if (booting) {
+  if (session === null) {
+    return <LoginPage onSuccess={handleLoginSuccess} />;
+  }
+
+  if (session === undefined || booting) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 p-6">
         <div className="flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-5 py-4 text-slate-300 shadow-2xl animate-fade-in">
@@ -898,19 +1184,31 @@ export default function App() {
             selectedId={selectedId}
             runningProjectId={runningProjectId}
             busy={busy}
+            user={session}
+            accountsActive={view === "accounts"}
             onCreate={handleCreate}
             onSelect={handleProjectSelect}
+            onOpenAccounts={() => setView("accounts")}
+            onLogout={() => void handleLogout()}
           />
         </div>
 
         <main
           className={`app-grid flex min-h-screen min-w-0 flex-1 flex-col overflow-x-clip px-4 pt-4 pb-4 sm:px-6 lg:px-8 ${
-            mode !== "welcome" && activeTab === "activity"
+            view === "workspace" &&
+            mode !== "welcome" &&
+            activeTab === "activity"
               ? "xl:h-screen xl:overflow-hidden"
               : ""
           }`}
         >
-          {mode === "welcome" ? (
+          {view === "accounts" ? (
+            <AccountsPage
+              currentUser={session}
+              onBack={() => setView("workspace")}
+              notify={notify}
+            />
+          ) : mode === "welcome" ? (
             <>
               <header className="flex items-center justify-between gap-4 py-1">
                 <div className="flex min-w-0 items-center gap-2">
@@ -966,7 +1264,7 @@ export default function App() {
                   </span>
                   <button
                     type="button"
-                    className="grid size-9 shrink-0 place-items-center rounded-xl bg-orange-600 text-white shadow-lg shadow-orange-600/20 transition hover:-translate-y-0.5 hover:bg-orange-500 active:translate-y-0 disabled:translate-y-0 disabled:bg-slate-300 disabled:text-slate-500 disabled:opacity-100 disabled:shadow-none"
+                    className={PACK_BUTTON_CLASS}
                     onClick={() => void handleStart()}
                     disabled={!canSave || anyProjectRunning || busy}
                     aria-label="直接打包"
@@ -980,7 +1278,21 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    className="grid size-9 shrink-0 place-items-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600 shadow-sm transition hover:border-orange-300 hover:bg-orange-100 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-100"
+                    className={PACK_BUTTON_CLASS}
+                    onClick={handleStartWithUpload}
+                    disabled={!canSave || anyProjectRunning || busy}
+                    aria-label="打包并上传七牛云"
+                    title="打包并上传七牛云"
+                  >
+                    {starting || projectIsRunning ? (
+                      <LoaderCircle className="animate-spin" size={16} />
+                    ) : (
+                      <CloudUpload size={16} strokeWidth={1.9} aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={PACK_BUTTON_CLASS}
                     onClick={handleSuffixStart}
                     disabled={!canSave || anyProjectRunning || busy}
                     aria-label="带后缀打包"
@@ -1054,6 +1366,35 @@ export default function App() {
                 </div>
 
                 <div className="order-2 flex shrink-0 items-center justify-end gap-1.5 lg:order-none lg:justify-self-end">
+                  {selectedRun?.status === "running" && (
+                    <button
+                      type="button"
+                      className="grid size-9 shrink-0 place-items-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600 shadow-sm transition hover:border-rose-300 hover:bg-rose-100"
+                      onClick={handleCancelRun}
+                      aria-label="中止任务"
+                      title="中止当前任务"
+                    >
+                      <CircleStop size={16} strokeWidth={1.9} aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="grid size-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white/80 text-slate-500 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-600"
+                    onClick={() => void openDingtalkSettings()}
+                    aria-label="钉钉通知"
+                    title="钉钉通知"
+                  >
+                    <BellRing size={16} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="grid size-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white/80 text-slate-500 shadow-sm transition hover:border-sky-200 hover:bg-sky-50 hover:text-sky-600"
+                    onClick={() => void openQiniuSettings()}
+                    aria-label="七牛云设置"
+                    title="七牛云设置"
+                  >
+                    <CloudCog size={16} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     className="grid size-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white/80 text-slate-500 shadow-sm transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
@@ -1187,12 +1528,41 @@ export default function App() {
         open={suffixDialogOpen}
         initialSuffix={startSuffix}
         busy={busy}
+        uploadReady={qiniuSettings?.configured ?? false}
         onCancel={() => {
           if (!busy) {
             setSuffixDialogOpen(false);
           }
         }}
         onConfirm={handleConfirmSuffixStart}
+      />
+
+      <QiniuSettingsDialog
+        open={qiniuDialogOpen}
+        settings={qiniuSettings}
+        saving={qiniuSaving}
+        onSave={(input) => void handleSaveQiniu(input)}
+        onTestNotification={() =>
+          handleTestDingtalk({ enabled: false, webhook: "", secret: "" })
+        }
+        onClose={() => {
+          if (!qiniuSaving) {
+            setQiniuDialogOpen(false);
+          }
+        }}
+      />
+
+      <DingtalkSettingsDialog
+        open={dingtalkDialogOpen}
+        settings={dingtalkSettings}
+        saving={dingtalkSaving}
+        onSave={(input) => void handleSaveDingtalk(input)}
+        onTest={handleTestDingtalk}
+        onClose={() => {
+          if (!dingtalkSaving) {
+            setDingtalkDialogOpen(false);
+          }
+        }}
       />
 
       <Toast toast={toast} onClose={() => setToast(null)} />

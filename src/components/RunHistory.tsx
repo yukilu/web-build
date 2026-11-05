@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  Copy,
   Download,
   LoaderCircle,
   RefreshCw,
@@ -7,6 +9,7 @@ import {
 } from "lucide-react";
 import type { RunSummary } from "../../shared/types";
 import { archiveUrl } from "../api";
+import { copyText } from "../lib/clipboard";
 import {
   formatBytes,
   formatDateTime,
@@ -39,6 +42,33 @@ export function RunHistory({
   onSelect,
   onRefresh,
 }: RunHistoryProps) {
+  const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) {
+        window.clearTimeout(copyTimer.current);
+      }
+    },
+    [],
+  );
+
+  const handleCopyUrl = async (run: RunSummary) => {
+    if (!run.uploadUrl) {
+      return;
+    }
+    const success = await copyText(run.uploadUrl);
+    if (!success) {
+      return;
+    }
+    setCopiedRunId(run.id);
+    if (copyTimer.current !== null) {
+      window.clearTimeout(copyTimer.current);
+    }
+    copyTimer.current = window.setTimeout(() => setCopiedRunId(null), 1800);
+  };
+
   return (
     <section
       id="run-history-panel"
@@ -155,16 +185,32 @@ export function RunHistory({
                       )}
                     </span>
                   </button>
-                  {run.status === "success" && run.archiveName && (
-                    <a
-                      className="grid w-9 shrink-0 place-items-center rounded-xl text-slate-400 transition hover:bg-orange-100 hover:text-orange-600"
-                      href={archiveUrl(run.id)}
-                      download={run.archiveName}
-                      title={`下载 ${run.archiveName}`}
-                      aria-label={`下载 ${run.archiveName}`}
+                  {run.uploadUrl ? (
+                    <button
+                      type="button"
+                      className="grid w-9 shrink-0 place-items-center rounded-xl text-slate-400 transition hover:bg-sky-100 hover:text-sky-600"
+                      onClick={() => void handleCopyUrl(run)}
+                      title="复制七牛云地址"
+                      aria-label="复制七牛云地址"
                     >
-                      <Download size={15} strokeWidth={2} />
-                    </a>
+                      {copiedRunId === run.id ? (
+                        <Check size={15} strokeWidth={2.4} className="text-emerald-600" />
+                      ) : (
+                        <Copy size={15} strokeWidth={2} />
+                      )}
+                    </button>
+                  ) : (
+                    run.archiveName && (
+                      <a
+                        className="grid w-9 shrink-0 place-items-center rounded-xl text-slate-400 transition hover:bg-orange-100 hover:text-orange-600"
+                        href={archiveUrl(run.id)}
+                        download={run.archiveName}
+                        title={`下载 ${run.archiveName}`}
+                        aria-label={`下载 ${run.archiveName}`}
+                      >
+                        <Download size={15} strokeWidth={2} />
+                      </a>
+                    )
                   )}
                 </li>
               );

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
+from . import dingtalk, qiniu_upload
 from .db import iso_now, store
 
 MAX_LOG_CHARS = 4_000_000
@@ -25,6 +26,7 @@ CONFIG_MODE_FILES = {
 ANSI_PATTERN = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))"
 )
+INNER_FOLDER_NAME = "dist_for_client"
 
 
 @dataclass
@@ -33,6 +35,9 @@ class ActiveRun:
     project: dict
     log: str
     log_truncated: bool = False
+    compress_progress: int | None = None
+    upload_after: bool = False
+    cancelled: bool = False
 
 
 class RunConflictError(Exception):
@@ -41,6 +46,10 @@ class RunConflictError(Exception):
 
 
 class GitPreflightError(RuntimeError):
+    pass
+
+
+class RunNotRunningError(RuntimeError):
     pass
 
 
@@ -130,8 +139,20 @@ def prepare_git_branch(
     return current
 
 
+def pull_latest(project_root: str, on_log: Callable[[str], None]) -> None:
+    on_log("[packforge] 正在拉取最新代码 · git pull --ff-only\n")
+    result = _run_git(["pull", "--ff-only"], project_root)
+    output = (result.stdout + result.stderr).strip()
+    if output:
+        on_log(output + "\n")
+    if result.returncode != 0:
+        raise GitPreflightError(f"拉取最新代码失败：{_git_detail(result)}")
+    on_log("[packforge] 已拉取最新代码\n")
+
+
 _active_lock = threading.RLock()
 _active_runs: dict[str, ActiveRun] = {}
+_active_processes: dict[str, subprocess.Popen] = {}
 _running_projects: dict[str, str] = {}
 
 
@@ -145,13 +166,45 @@ def has_active_runs() -> bool:
         return bool(_running_projects)
 
 
+def cancel_run(run_id: str) -> None:
+    with _active_lock:
+        active = _active_runs.get(run_id)
+        process = _active_processes.get(run_id)
+    if active is None:
+        raise RunNotRunningError("任务不在运行中")
+    if active.cancelled:
+        return
+    if process is None:
+        raise RunNotRunningError("当前阶段无法中止，请稍后再试")
+    active.cancelled = True
+    with _active_lock:
+        _append_log(
+            active, "\n[packforge] 收到中止指令，正在终止构建进程...\n"
+        )
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    else:
+        process.terminate()
+
+
 def get_run_with_live_log(run_id: str) -> dict | None:
     stored = store.get_run(run_id)
     if stored is None:
         return None
     with _active_lock:
         active = _active_runs.get(run_id)
-    return {**stored, "log": active.log} if active else stored
+    if not active:
+        return stored
+    result = {**stored, "log": active.log}
+    if active.compress_progress is not None:
+        result["compressProgress"] = active.compress_progress
+    return result
 
 
 def _resolve_from(base_dir: str, target: str) -> str:
@@ -180,14 +233,27 @@ def _normalize_release_name(name: str) -> str:
 
 
 def _unique_release_paths(output_dir: str, base_name: str) -> tuple[str, str]:
-    candidate = base_name
-    counter = 1
-    while os.path.exists(os.path.join(output_dir, candidate)) or os.path.exists(
-        os.path.join(output_dir, f"{candidate}.zip")
-    ):
-        candidate = f"{base_name}_{counter}"
-        counter += 1
-    return candidate, os.path.join(output_dir, f"{candidate}.zip")
+    max_used = -1
+    try:
+        for name in os.listdir(output_dir):
+            if name == f"{base_name}.zip" or name == base_name:
+                max_used = max(max_used, 0)
+                continue
+            match = re.fullmatch(
+                re.escape(base_name) + r"_(\d+)(\.zip)?", name
+            )
+            if match:
+                max_used = max(max_used, int(match.group(1)))
+    except OSError:
+        pass
+
+    if max_used < 0:
+        return base_name, os.path.join(output_dir, f"{base_name}.zip")
+
+    next_num = max_used + 1
+    return f"{base_name}_{next_num}", os.path.join(
+        output_dir, f"{base_name}_{next_num}.zip"
+    )
 
 
 def _build_environment() -> dict[str, str]:
@@ -219,6 +285,7 @@ def _spawn_script(
     args: list[str],
     cwd: str,
     on_output: Callable[[str], None],
+    run_id: str,
 ) -> int:
     try:
         process = subprocess.Popen(
@@ -233,6 +300,9 @@ def _spawn_script(
         )
     except OSError as error:
         raise RuntimeError(f"无法启动打包脚本：{error}") from error
+
+    with _active_lock:
+        _active_processes[run_id] = process
 
     assert process.stdout is not None
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -249,6 +319,8 @@ def _spawn_script(
         if process.poll() is None:
             process.kill()
             process.wait()
+        with _active_lock:
+            _active_processes.pop(run_id, None)
 
     if exit_code < 0:
         raise RuntimeError(f"打包脚本被信号 {-exit_code} 终止")
@@ -256,6 +328,7 @@ def _spawn_script(
 
 
 def _run_script(
+    run_id: str,
     command: str,
     cwd: str,
     on_output: Callable[[str], None],
@@ -288,8 +361,9 @@ def _run_script(
                 ["/d", "/s", "/c", "build.cmd"],
                 directory,
                 on_output,
+                run_id,
             )
-        return _spawn_script("/bin/sh", [script_path], cwd, on_output)
+        return _spawn_script("/bin/sh", [script_path], cwd, on_output, run_id)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -298,9 +372,20 @@ def _write_zip(
     package_dir: str,
     destination: str,
     on_output: Callable[[str], None],
+    on_progress: Callable[[int], None] | None = None,
 ) -> tuple[int, int]:
     entries = 0
     warnings = 0
+
+    total = 0
+    for current_root, dir_names, file_names in os.walk(
+        package_dir,
+        topdown=True,
+        followlinks=False,
+    ):
+        total += len(dir_names) + len(file_names)
+
+    last_percent = 0
 
     with zipfile.ZipFile(
         destination,
@@ -336,6 +421,11 @@ def _write_zip(
                 except FileNotFoundError as error:
                     warnings += 1
                     on_output(f"[packforge] 压缩警告：{error}\n")
+                if on_progress and total:
+                    percent = entries * 100 // total
+                    if percent > last_percent:
+                        last_percent = percent
+                        on_progress(percent)
 
             for name in file_names:
                 full_path = os.path.join(current_root, name)
@@ -346,6 +436,11 @@ def _write_zip(
                 except FileNotFoundError as error:
                     warnings += 1
                     on_output(f"[packforge] 压缩警告：{error}\n")
+                if on_progress and total:
+                    percent = entries * 100 // total
+                    if percent > last_percent:
+                        last_percent = percent
+                        on_progress(percent)
 
     return entries, warnings
 
@@ -426,6 +521,11 @@ def _execute_run(active: ActiveRun) -> None:
     release_parts.append(datetime.now().strftime("%y%m%d"))
     release_base = "_".join(part for part in release_parts if part)
     branch = project.get("branch", "").strip()
+    inner_folder = (project.get("innerFolder") or "").strip()
+    if not inner_folder:
+        inner_folder = (
+            os.path.basename(os.path.normpath(package_path)) or INNER_FOLDER_NAME
+        )
     extra_dir_value = project.get("extraDir", "").strip()
     extra_path = (
         _resolve_from(project_root, extra_dir_value) if extra_dir_value else None
@@ -459,10 +559,14 @@ def _execute_run(active: ActiveRun) -> None:
         if extra_path and not os.path.isdir(extra_path):
             raise RuntimeError(f"Taro 文件目录不存在或不是目录：{extra_path}")
         prepare_git_branch(project_root, branch, log)
+        if branch:
+            pull_latest(project_root, log)
 
         command = f"npm run build:{build_param}"
         log(f"\n$ {command}\n\n")
-        exit_code = _run_script(command, project_root, log)
+        exit_code = _run_script(active.id, command, project_root, log)
+        if active.cancelled:
+            raise RuntimeError("任务已被手动中止")
         if exit_code != 0:
             raise RuntimeError(f"打包脚本执行失败，退出码 {exit_code}")
         log(f"\n[packforge] 脚本执行完成，退出码 {exit_code}\n")
@@ -478,17 +582,17 @@ def _execute_run(active: ActiveRun) -> None:
         temporary_dir = tempfile.mkdtemp(prefix="packforge-")
         content_root = os.path.join(temporary_dir, "content")
         os.makedirs(content_root)
-        release_stage = os.path.join(content_root, final_base)
+        release_stage = os.path.join(content_root, inner_folder)
         temporary_archive = os.path.join(temporary_dir, f"{final_base}.zip")
 
         try:
-            log(f"\n[packforge] 正在准备打包目录 · {final_base}\n")
+            log(f"\n[packforge] 正在准备打包目录 · {INNER_FOLDER_NAME}\n")
             shutil.copytree(package_path, release_stage)
 
             if extra_path:
                 log(
                     f"[packforge] 正在合并 Taro 文件夹 → "
-                    f"{os.path.join(final_base, 'taro')}\n"
+                    f"{os.path.join(INNER_FOLDER_NAME, 'taro')}\n"
                 )
                 shutil.copytree(
                     extra_path,
@@ -520,11 +624,16 @@ def _execute_run(active: ActiveRun) -> None:
                 else:
                     log("[packforge] 未找到 ax-config 目录，跳过整理。\n")
 
-            log(f"[packforge] 正在压缩：{final_base}\n")
+            log(f"[packforge] 正在压缩：{final_base}.zip\n")
+
+            def on_compress_progress(percent: int) -> None:
+                active.compress_progress = percent
+
             entry_count, warning_count = _write_zip(
                 content_root,
                 temporary_archive,
                 log,
+                on_progress=on_compress_progress,
             )
             archive_bytes = os.path.getsize(temporary_archive)
 
@@ -554,6 +663,19 @@ def _execute_run(active: ActiveRun) -> None:
 
         if exit_code is None:
             exit_code = 0
+        active.compress_progress = None
+        if active.upload_after:
+            log("\n[packforge] 打包完成，开始上传七牛云\n")
+            upload_error = qiniu_upload.auto_upload(
+                active.id,
+                archive_path,
+                os.path.basename(archive_path),
+                log,
+            )
+            if upload_error:
+                raise RuntimeError(
+                    f"打包已完成，但上传七牛云失败：{upload_error}"
+                )
         seconds = f"{time.monotonic() - started:.1f}"
         log(f"[packforge] 任务成功 · 用时 {seconds}s\n")
     except Exception as error:
@@ -581,6 +703,47 @@ def _execute_run(active: ActiveRun) -> None:
             _active_runs.pop(active.id, None)
             _running_projects.pop(project["id"], None)
 
+    _send_dingtalk(active)
+
+
+def _send_start_dingtalk(run_id: str, project_name: str) -> None:
+    try:
+        result = dingtalk.notify_start(project_name)
+    except Exception:  # noqa: BLE001 - notification must never break a run
+        return
+    if result is None:
+        return
+    try:
+        if result == "":
+            store.append_run_log(run_id, "[packforge] 已发送钉钉开始通知\n")
+        else:
+            store.append_run_log(
+                run_id, f"[packforge] 钉钉开始通知发送失败 · {result}\n"
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _send_dingtalk(active: ActiveRun) -> None:
+    try:
+        run = store.get_run(active.id)
+        if run is None:
+            return
+        result = dingtalk.notify_run(run, active.project.get("name", ""))
+    except Exception:  # noqa: BLE001 - notification must never break a run
+        return
+    if result is None:
+        return
+    try:
+        if result == "":
+            store.append_run_log(active.id, "[packforge] 已发送钉钉通知\n")
+        else:
+            store.append_run_log(
+                active.id, f"[packforge] 钉钉通知发送失败 · {result}\n"
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def _run_thread(active: ActiveRun) -> None:
     try:
@@ -592,11 +755,16 @@ def _run_thread(active: ActiveRun) -> None:
             _running_projects.pop(active.project["id"], None)
 
 
-def start_run(project: dict) -> dict:
+def start_run(project: dict, upload_after: bool = False) -> dict:
     run_id = str(uuid.uuid4())
     started_at = iso_now()
     initial_log = "[packforge] 任务已进入队列，正在启动...\n"
-    active = ActiveRun(id=run_id, project=project, log=initial_log)
+    active = ActiveRun(
+        id=run_id,
+        project=project,
+        log=initial_log,
+        upload_after=upload_after,
+    )
 
     with _active_lock:
         if _running_projects:
@@ -618,6 +786,13 @@ def start_run(project: dict) -> dict:
         target=_run_thread,
         args=(active,),
         name=f"packforge-run-{run_id[:8]}",
+        daemon=True,
+    ).start()
+
+    threading.Thread(
+        target=_send_start_dingtalk,
+        args=(run_id, project.get("name", "")),
+        name=f"dingtalk-start-{run_id[:8]}",
         daemon=True,
     ).start()
 

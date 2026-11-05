@@ -3,6 +3,7 @@ import {
   Archive,
   FileArchive,
   FolderOpen,
+  FolderTree,
   GitBranch,
   Info,
   LoaderCircle,
@@ -138,6 +139,59 @@ export function ProjectEditor({
                 maxLength={80}
                 disabled={saving}
                 className={`${inputBase} pl-9 pr-3`}
+              />
+            </span>
+          </label>
+
+          <label className="flex min-w-0 flex-col gap-1.5" htmlFor="git-branch">
+            <span className="flex min-h-[22px] items-end justify-between gap-2">
+              <span className="text-sm font-medium text-slate-700">Git 分支</span>
+              <span className={hintClass}>留空使用当前分支</span>
+            </span>
+            <span className="relative block">
+              <GitBranch
+                size={16}
+                strokeWidth={1.8}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                id="git-branch"
+                value={form.branch}
+                onChange={(event) => onChange("branch", event.target.value)}
+                placeholder="例如：master"
+                maxLength={200}
+                spellCheck={false}
+                disabled={saving}
+                className={`${inputBase} pl-9 pr-3 font-mono`}
+              />
+            </span>
+          </label>
+
+          <label
+            className="flex min-w-0 flex-col gap-1.5"
+            htmlFor="build-param"
+          >
+            <span className="flex min-h-[22px] items-end justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                打包参数
+                <RequiredDot />
+              </span>
+              <span className={hintClass}>npm run build:参数</span>
+            </span>
+            <span className="flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50/70 transition focus-within:border-orange-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-orange-500/10">
+              <span className="shrink-0 pl-3 font-mono text-sm text-slate-400">
+                npm run build:
+              </span>
+              <input
+                id="build-param"
+                value={form.buildParam}
+                onChange={(event) => onChange("buildParam", event.target.value)}
+                placeholder="client"
+                maxLength={100}
+                spellCheck={false}
+                disabled={saving}
+                className="h-full min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
               />
             </span>
           </label>
@@ -285,6 +339,31 @@ export function ProjectEditor({
             </div>
           </div>
 
+          <label className="flex min-w-0 flex-col gap-1.5" htmlFor="inner-folder">
+            <span className="flex min-h-[22px] items-end justify-between gap-2">
+              <span className="text-sm font-medium text-slate-700">解压文件夹名</span>
+              <span className={hintClass}>留空与打包目录同名</span>
+            </span>
+            <span className="relative block">
+              <FolderTree
+                size={16}
+                strokeWidth={1.8}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                id="inner-folder"
+                value={form.innerFolder}
+                onChange={(event) => onChange("innerFolder", event.target.value)}
+                placeholder="留空默认与打包目录同名"
+                maxLength={120}
+                spellCheck={false}
+                disabled={saving}
+                className={`${inputBase} pl-9 pr-3 font-mono`}
+              />
+            </span>
+          </label>
+
           <label className="flex min-w-0 flex-col gap-1.5" htmlFor="release-name">
             <span className="flex min-h-[22px] items-end justify-between gap-2">
               <span className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
@@ -309,59 +388,6 @@ export function ProjectEditor({
                 spellCheck={false}
                 disabled={saving}
                 className={`${inputBase} pl-9 pr-3 font-mono`}
-              />
-            </span>
-          </label>
-
-          <label className="flex min-w-0 flex-col gap-1.5" htmlFor="git-branch">
-            <span className="flex min-h-[22px] items-end justify-between gap-2">
-              <span className="text-sm font-medium text-slate-700">Git 分支</span>
-              <span className={hintClass}>留空使用当前分支</span>
-            </span>
-            <span className="relative block">
-              <GitBranch
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400"
-              />
-              <input
-                id="git-branch"
-                value={form.branch}
-                onChange={(event) => onChange("branch", event.target.value)}
-                placeholder="例如：master"
-                maxLength={200}
-                spellCheck={false}
-                disabled={saving}
-                className={`${inputBase} pl-9 pr-3 font-mono`}
-              />
-            </span>
-          </label>
-
-          <label
-            className="flex min-w-0 flex-col gap-1.5 xl:col-span-2"
-            htmlFor="build-param"
-          >
-            <span className="flex min-h-[22px] items-end justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
-                打包参数
-                <RequiredDot />
-              </span>
-              <span className={hintClass}>npm run build:参数</span>
-            </span>
-            <span className="flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50/70 transition focus-within:border-orange-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-orange-500/10">
-              <span className="shrink-0 pl-3 font-mono text-sm text-slate-400">
-                npm run build:
-              </span>
-              <input
-                id="build-param"
-                value={form.buildParam}
-                onChange={(event) => onChange("buildParam", event.target.value)}
-                placeholder="client"
-                maxLength={100}
-                spellCheck={false}
-                disabled={saving}
-                className="h-full min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
               />
             </span>
           </label>
@@ -435,14 +461,15 @@ export function ProjectEditor({
           <p>
             将执行{" "}
             <code className="font-mono text-slate-500">npm run build:参数</code>
-            。直接打包生成「前缀_YYMMDD」；带后缀打包会弹窗填写后缀，生成「前缀_后缀_YYMMDD」，并记住上次的值。重名时依次追加
-            _1、_2；打包前会校验 Git 工作区，填写分支时会切换到该分支，留空则使用当前分支。Taro
+            。直接打包生成「前缀_YYMMDD.zip」；带后缀打包会弹窗填写后缀，生成「前缀_后缀_YYMMDD.zip」，并记住上次的值；重名依次追加
+            _1、_2。解压后的顶层文件夹默认与打包目录同名，可自定义。打包前会校验 Git
+            工作区，填写分支时会切换到该分支并拉取最新代码，留空则使用当前分支。Taro
             文件夹统一命名为 taro，config 按所选策略保留。
           </p>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-          {mode === "edit" && onDelete ? (
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3 border-t border-slate-100 pt-4">
+          {mode === "edit" && onDelete && (
             <button
               type="button"
               className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white shadow-sm shadow-rose-600/20 transition hover:bg-rose-500 disabled:opacity-45 disabled:shadow-none"
@@ -451,10 +478,8 @@ export function ProjectEditor({
               title={projectIsRunning ? "运行中无法删除项目" : "删除项目"}
             >
               <Trash size={15} strokeWidth={1.9} />
-              删除项目
+              删除
             </button>
-          ) : (
-            <span />
           )}
           <button
             type="submit"
@@ -466,7 +491,7 @@ export function ProjectEditor({
             ) : (
               <Save size={15} strokeWidth={2} />
             )}
-            {saving ? "保存中" : "保存配置"}
+            {saving ? "保存中" : "保存"}
           </button>
         </div>
       </form>

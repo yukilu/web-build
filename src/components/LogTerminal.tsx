@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CircleAlert,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { Run } from "../../shared/types";
 import { archiveUrl } from "../api";
+import { copyText } from "../lib/clipboard";
 import { shortId } from "../lib/format";
 import { StatusBadge } from "./StatusBadge";
 
@@ -17,37 +18,22 @@ type LogTerminalProps = {
   loading: boolean;
 };
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.setAttribute("readonly", "");
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
-}
+const headerActionClass =
+  "grid size-8 place-items-center rounded-lg text-slate-500 transition hover:bg-white/10 hover:text-white disabled:opacity-30";
 
 export function LogTerminal({ run, loading }: LogTerminalProps) {
   const bodyRef = useRef<HTMLPreElement>(null);
-  const resetTimer = useRef<number | null>(null);
   const lastRunIdRef = useRef<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [urlCopied, setUrlCopied] = useState(false);
+
+  const compressProgress = useMemo(() => {
+    if (!run || run.status !== "running") return null;
+    return run.compressProgress ?? null;
+  }, [run?.compressProgress, run?.status]);
 
   useEffect(() => {
-    setCopied(false);
-  }, [run?.id]);
+    setUrlCopied(false);
+  }, [run?.id, run?.uploadUrl]);
 
   useEffect(() => {
     const body = bodyRef.current;
@@ -60,33 +46,21 @@ export function LogTerminal({ run, loading }: LogTerminalProps) {
       body.scrollTop = 0;
       return;
     }
-    if (run?.status === "running") {
+    if (run?.status === "running" || run?.uploadStatus === "uploading") {
       body.scrollTop = body.scrollHeight;
     }
-  }, [run?.id, run?.log, run?.status, loading]);
+  }, [run?.id, run?.log, run?.status, run?.uploadStatus, loading]);
 
-  useEffect(
-    () => () => {
-      if (resetTimer.current !== null) {
-        window.clearTimeout(resetTimer.current);
-      }
-    },
-    [],
-  );
-
-  const handleCopy = async () => {
-    if (!run?.log) {
+  const handleCopyUrl = async () => {
+    if (!run?.uploadUrl) {
       return;
     }
-    const success = await copyText(run.log);
+    const success = await copyText(run.uploadUrl);
     if (!success) {
       return;
     }
-    setCopied(true);
-    if (resetTimer.current !== null) {
-      window.clearTimeout(resetTimer.current);
-    }
-    resetTimer.current = window.setTimeout(() => setCopied(false), 1800);
+    setUrlCopied(true);
+    window.setTimeout(() => setUrlCopied(false), 1800);
   };
 
   return (
@@ -113,23 +87,25 @@ export function LogTerminal({ run, loading }: LogTerminalProps) {
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {run && <StatusBadge status={run.status} />}
-          <button
-            type="button"
-            className="grid size-8 place-items-center rounded-lg text-slate-500 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
-            onClick={handleCopy}
-            disabled={!run?.log || loading}
-            aria-label="复制日志"
-            title="复制日志"
-          >
-            {copied ? (
-              <Check size={15} strokeWidth={2.4} />
-            ) : (
-              <Copy size={15} strokeWidth={2} />
-            )}
-          </button>
-          {run?.status === "success" && run.archiveName && (
+          {run?.uploadUrl && (
+            <button
+              type="button"
+              className={headerActionClass}
+              onClick={() => void handleCopyUrl()}
+              disabled={loading}
+              aria-label="复制七牛云地址"
+              title="复制七牛云地址"
+            >
+              {urlCopied ? (
+                <Check size={15} strokeWidth={2.4} className="text-emerald-400" />
+              ) : (
+                <Copy size={15} strokeWidth={2} />
+              )}
+            </button>
+          )}
+          {run && !run.uploadUrl && run.archiveName && (
             <a
-              className="grid size-8 place-items-center rounded-lg text-slate-500 transition hover:bg-white/10 hover:text-white"
+              className={headerActionClass}
               href={archiveUrl(run.id)}
               download={run.archiveName}
               aria-label="下载 ZIP"
@@ -172,6 +148,43 @@ export function LogTerminal({ run, loading }: LogTerminalProps) {
         <div className="flex items-start gap-2.5 border-t border-rose-500/15 bg-rose-500/10 px-4 py-3 text-sm leading-6 text-rose-200">
           <CircleAlert size={16} strokeWidth={2} className="mt-0.5 shrink-0" aria-hidden="true" />
           <span>{run.error}</span>
+        </div>
+      )}
+
+      {compressProgress !== null && (
+        <div className="flex shrink-0 items-center gap-3 border-t border-white/10 bg-white/[0.03] px-4 py-2">
+          <span className="shrink-0 text-sm text-slate-400">正在压缩</span>
+          <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-orange-500 transition-all duration-300"
+              style={{ width: `${compressProgress}%` }}
+            />
+          </div>
+          <span className="font-console shrink-0 text-sm text-orange-400">
+            {compressProgress}%
+          </span>
+        </div>
+      )}
+
+      {run?.uploadStatus === "uploading" && (
+        <div className="flex shrink-0 items-center gap-3 border-t border-white/10 bg-white/[0.03] px-4 py-2">
+          <span className="shrink-0 text-sm text-slate-400">正在上传七牛云</span>
+          <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-sky-500 transition-all duration-300"
+              style={{ width: `${run.uploadProgress ?? 0}%` }}
+            />
+          </div>
+          <span className="font-console shrink-0 text-sm text-sky-400">
+            {run.uploadProgress ?? 0}%
+          </span>
+        </div>
+      )}
+
+      {run?.uploadStatus === "failed" && run.uploadError && (
+        <div className="flex items-start gap-2.5 border-t border-rose-500/15 bg-rose-500/10 px-4 py-2.5 text-sm leading-5 text-rose-200">
+          <CircleAlert size={16} strokeWidth={2} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-words">{run.uploadError}</span>
         </div>
       )}
 

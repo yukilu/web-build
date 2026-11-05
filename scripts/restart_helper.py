@@ -25,7 +25,7 @@ def port_open(host: str, port: int) -> bool:
 
 
 def main() -> int:
-    from backend.config import HOST, PORT
+    from backend.config import LOCAL_URL_HOST as HOST, PORT
 
     deadline = time.time() + 30
     while time.time() < deadline and port_open(HOST, PORT):

@@ -15,6 +15,7 @@ export const EMPTY_PROJECT_FORM: ProjectFormState = {
   outputDir: "",
   releaseName: "",
   releaseSuffix: "",
+  innerFolder: "dist_for_client",
   extraDir: "",
   configMode: "default",
   buildParam: "",
@@ -32,6 +33,8 @@ export function projectToForm(project: Project): ProjectFormState {
     outputDir: project.outputDir,
     releaseName: project.releaseName,
     releaseSuffix: project.releaseSuffix,
+    innerFolder: project.innerFolder,
+
     extraDir: project.extraDir,
     configMode: project.configMode,
     buildParam: project.buildParam,
@@ -58,6 +61,26 @@ export function validateReleasePrefix(value: string): string | null {
   }
   if (WINDOWS_RESERVED_NAME.test(name)) {
     return "打包文件名前缀不能使用系统保留名称";
+  }
+  return null;
+}
+
+export function validateInnerFolder(value: string): string | null {
+  const name = value.trim();
+  if (!name) {
+    return null;
+  }
+  if (name.length > 120) {
+    return "解压文件夹名不能超过 120 个字符";
+  }
+  if (name === "." || name === ".." || RELEASE_NAME_PATTERN.test(name)) {
+    return "解压文件夹名包含不支持的字符";
+  }
+  if (/[. ]$/.test(name)) {
+    return "解压文件夹名不能以点或空格结尾";
+  }
+  if (WINDOWS_RESERVED_NAME.test(name)) {
+    return "解压文件夹名不能使用系统保留名称";
   }
   return null;
 }
@@ -99,6 +122,7 @@ export function normalizeProjectForm(form: ProjectFormState): ProjectInput {
     outputDir: form.outputDir.trim(),
     releaseName: normalizeReleaseName(form.releaseName),
     releaseSuffix: normalizeReleaseName(form.releaseSuffix),
+    innerFolder: form.innerFolder.trim(),
     extraDir: form.extraDir.trim(),
     configMode: form.configMode,
     buildParam: normalizeBuildParam(form.buildParam),
@@ -126,6 +150,10 @@ export function validateProjectForm(form: ProjectFormState): string | null {
   }
   if (!normalized.outputDir) {
     return "请选择 ZIP 输出目录";
+  }
+  const innerFolderError = validateInnerFolder(normalized.innerFolder);
+  if (innerFolderError) {
+    return innerFolderError;
   }
   const prefixError = validateReleasePrefix(normalized.releaseName);
   if (prefixError) {
@@ -161,6 +189,7 @@ export function formsEqual(
     first.outputDir === second.outputDir &&
     first.releaseName === second.releaseName &&
     first.releaseSuffix === second.releaseSuffix &&
+    first.innerFolder === second.innerFolder &&
     first.extraDir === second.extraDir &&
     first.configMode === second.configMode &&
     first.buildParam === second.buildParam

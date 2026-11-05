@@ -1,11 +1,17 @@
 import type {
+  AccountUser,
+  DingtalkSettings,
+  DingtalkSettingsInput,
   DirectoryListing,
   HealthResponse,
   Project,
   ProjectInput,
   ProjectSummary,
+  QiniuSettings,
+  QiniuSettingsInput,
   Run,
   RunSummary,
+  SessionUser,
 } from "../shared/types";
 
 export class ApiError extends Error {
@@ -26,6 +32,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const response = await fetch(`/api${path}`, { ...init, headers });
+  if (response.status === 401 && !path.startsWith("/auth/login")) {
+    window.dispatchEvent(new Event("packforge:unauthorized"));
+  }
   if (response.status === 204) {
     return undefined as T;
   }
@@ -56,6 +65,38 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>("/health"),
+  me: () => request<SessionUser>("/auth/me"),
+  login: (username: string, password: string) =>
+    request<{ user: SessionUser }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<void>("/auth/logout", { method: "POST" }),
+  listUsers: () => request<AccountUser[]>("/users"),
+  createUser: (username: string, password: string) =>
+    request<AccountUser>("/users", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  updateUser: (id: string, username: string, enabled: boolean) =>
+    request<AccountUser>(`/users/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ username, enabled }),
+    }),
+  deleteUser: (id: string) =>
+    request<void>(`/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  resetUserPassword: (
+    id: string,
+    password: string,
+    currentPassword?: string,
+  ) =>
+    request<AccountUser>(`/users/${encodeURIComponent(id)}/password`, {
+      method: "POST",
+      body: JSON.stringify({
+        password,
+        ...(currentPassword !== undefined ? { currentPassword } : {}),
+      }),
+    }),
   stopService: () =>
     request<{ ok: boolean }>("/service/stop", { method: "POST" }),
   restartService: () =>
@@ -75,13 +116,43 @@ export const api = {
     request<void>(`/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listRuns: (projectId: string) =>
     request<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`),
-  startRun: (projectId: string, suffix?: string) =>
+  startRun: (projectId: string, suffix?: string, uploadAfter?: boolean) =>
     request<Run>(`/projects/${encodeURIComponent(projectId)}/runs`, {
       method: "POST",
-      body: JSON.stringify(suffix ? { suffix } : {}),
+      body: JSON.stringify({
+        ...(suffix ? { suffix } : {}),
+        ...(uploadAfter ? { upload: true } : {}),
+      }),
     }),
   getRun: (runId: string) =>
     request<Run>(`/runs/${encodeURIComponent(runId)}`),
+  cancelRun: (runId: string) =>
+    request<{ ok: boolean }>(`/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+    }),
+  uploadRun: (runId: string) =>
+    request<{ ok: boolean; key: string }>(
+      `/runs/${encodeURIComponent(runId)}/upload`,
+      { method: "POST" },
+    ),
+  getDingtalkSettings: () =>
+    request<DingtalkSettings>("/settings/dingtalk"),
+  saveDingtalkSettings: (input: DingtalkSettingsInput) =>
+    request<DingtalkSettings>("/settings/dingtalk", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  testDingtalkSettings: (input: DingtalkSettingsInput) =>
+    request<{ ok: boolean }>("/settings/dingtalk/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  getQiniuSettings: () => request<QiniuSettings>("/settings/qiniu"),
+  saveQiniuSettings: (input: QiniuSettingsInput) =>
+    request<QiniuSettings>("/settings/qiniu", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
   listDirectories: (path?: string) =>
     request<DirectoryListing>(
       `/fs/directories${path ? `?path=${encodeURIComponent(path)}` : ""}`,

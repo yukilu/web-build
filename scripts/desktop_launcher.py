@@ -51,9 +51,9 @@ def _show_error(message: str) -> None:
 
 
 def main() -> None:
-    from backend.config import HOST, PORT
+    from backend.config import HOST, LOCAL_URL_HOST, PORT
 
-    base_url = f"http://{HOST}:{PORT}/"
+    base_url = f"http://{LOCAL_URL_HOST}:{PORT}/"
 
     def is_healthy() -> bool:
         try:

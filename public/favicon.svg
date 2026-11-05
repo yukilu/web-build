@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#131a22"/>
-  <path d="M19 23.5 32 16l13 7.5v17L32 48l-13-7.5v-17Z" fill="none" stroke="#f0a05a" stroke-width="3.5" stroke-linejoin="round"/>
-  <path d="m19 23.5 13 7.5 13-7.5M32 31v17" fill="none" stroke="#f0a05a" stroke-width="3.5" stroke-linejoin="round"/>
-  <circle cx="46" cy="17" r="4" fill="#f0a05a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>HTML5 Logo Badge</title>
+  <path fill="#E34F26" d="M71,460 L30,0 481,0 440,460 255,512"/>
+  <path fill="#EF652A" d="M256,472 L405,431 440,37 256,37"/>
+  <path fill="#EBEBEB" d="M256,208 L181,208 176,150 256,150 256,94 255,94 114,94 115,109 129,265 256,265zM256,355 L255,355 192,338 188,293 158,293 132,293 139,382 255,414 256,414z"/>
+  <path fill="#FFF" d="M255,208 L255,265 325,265 318,338 255,355 255,414 371,382 372,372 385,223 387,208 371,208zM255,94 L255,129 255,150 255,150 392,150 392,150 392,150 393,138 396,109 397,94z"/>
 </svg>
