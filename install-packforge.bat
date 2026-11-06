@@ -15,13 +15,13 @@ if not defined PYTHON_CMD (
   if not errorlevel 1 set "PYTHON_CMD=python"
 )
 if not defined PYTHON_CMD (
-  echo [packforge] Python was not found. Install Python 3.13 and add it to PATH.
+  echo [packforge] Python was not found. Install Python 3.13 or newer and add it to PATH.
   goto :fail
 )
 
 %PYTHON_CMD% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
 if errorlevel 1 (
-  echo [packforge] Python 3.10 or newer is required. Python 3.13 is recommended.
+  echo [packforge] Python 3.10 or newer is required. Python 3.13 or newer is recommended.
   goto :fail
 )
 

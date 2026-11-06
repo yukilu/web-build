@@ -38,7 +38,7 @@ Packforge 是一个运行在本机的项目打包工作台。它负责保存多�
 | --- | --- |
 | 前端 | React 19、TypeScript 7、Vite 8、Tailwind CSS 4、lucide-react |
 | 字体 | Great Vibes（本地打包，用于品牌字样） |
-| 后端 | Python 3.13、FastAPI、uvicorn、Python 标准库 `sqlite3` |
+| 后端 | Python 3.13+（本机使用 3.15）、FastAPI、uvicorn、Python 标准库 `sqlite3` |
 | 数据 | SQLite（`data/packforge.db`） |
 | 打包 | `npm run build:<参数>`、Python `zipfile` / `shutil` |
 
@@ -74,7 +74,7 @@ package.json            Node 依赖与脚本
 
 - Windows 10/11（使用了 `pythonw`、`.bat` 和 Windows 图标）。
 - Node.js 与 npm；使用 PATH 中的 `node`/`npm` 即可。
-- Python 3.13，建议使用项目内 `.venv`。
+- Python 3.10+（已在 3.15 上验证），建议使用项目内 `.venv`。
 - Git；如果填写了目标分支，请确保该分支在本地存在。
 - 目标项目需要有自己的 `build:<参数>` npm 脚本。
 
