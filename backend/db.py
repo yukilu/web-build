@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS runs (
   finished_at TEXT,
   exit_code INTEGER,
   log TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
   archive_path TEXT,
   archive_size INTEGER,
   error TEXT,
@@ -112,6 +113,7 @@ def _to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
         "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
         "exitCode": row["exit_code"],
+        "note": row["note"],
         "archiveName": os.path.basename(archive_path) if archive_path else None,
         "archiveSize": row["archive_size"],
         "error": row["error"],
@@ -222,6 +224,10 @@ class Store:
             row["name"]
             for row in self._db.execute("PRAGMA table_info(runs)").fetchall()
         }
+        if "note" not in columns:
+            self._db.execute(
+                "ALTER TABLE runs ADD COLUMN note TEXT NOT NULL DEFAULT ''"
+            )
         for column in (
             "upload_status",
             "upload_url",
@@ -466,7 +472,7 @@ class Store:
             rows = self._db.execute(
                 """
                 SELECT id, project_id, status, started_at, finished_at,
-                       exit_code, archive_path, archive_size, error,
+                       exit_code, note, archive_path, archive_size, error,
                        upload_status, upload_url, uploaded_at
                 FROM runs
                 WHERE project_id = ?
@@ -492,15 +498,20 @@ class Store:
         return row["archive_path"] if row else None
 
     def create_run(
-        self, run_id: str, project_id: str, started_at: str, log: str
+        self,
+        run_id: str,
+        project_id: str,
+        started_at: str,
+        log: str,
+        note: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             self._db.execute(
                 """
-                INSERT INTO runs (id, project_id, status, started_at, log)
-                VALUES (?, ?, 'running', ?, ?)
+                INSERT INTO runs (id, project_id, status, started_at, log, note)
+                VALUES (?, ?, 'running', ?, ?, ?)
                 """,
-                (run_id, project_id, started_at, log),
+                (run_id, project_id, started_at, log, note),
             )
             self._db.commit()
         run = self.get_run(run_id)

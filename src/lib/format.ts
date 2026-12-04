@@ -62,14 +62,14 @@ export function formatDuration(
   const end = finishedAt ? new Date(finishedAt).getTime() : now;
   const milliseconds = Math.max(0, end - start);
   if (milliseconds < 1000) {
-    return `${milliseconds} ms`;
+    return `${milliseconds}ms`;
   }
   const seconds = milliseconds / 1000;
   if (seconds < 60) {
-    return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
+    return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
   }
   const minutes = Math.floor(seconds / 60);
-  return `${minutes} 分 ${Math.floor(seconds % 60)} 秒`;
+  return `${minutes}m${Math.floor(seconds % 60)}s`;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

@@ -5,10 +5,8 @@ import {
   CircleAlert,
   CircleStop,
   CloudCog,
-  CloudUpload,
   FolderOpen,
   LoaderCircle,
-  PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -39,7 +37,7 @@ import { LogTerminal } from "./components/LogTerminal";
 import { ProjectEditor } from "./components/ProjectEditor";
 import { QiniuSettingsDialog } from "./components/QiniuSettingsDialog";
 import { RunHistory } from "./components/RunHistory";
-import { SuffixRunDialog } from "./components/SuffixRunDialog";
+import { RunDialog } from "./components/RunDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Toast, type ToastState, type ToastTone } from "./components/Toast";
 import { WelcomeScreen } from "./components/WelcomeScreen";
@@ -47,7 +45,6 @@ import {
   EMPTY_PROJECT_FORM,
   formsEqual,
   normalizeProjectForm,
-  normalizeReleaseName,
   projectToForm,
   validateProjectForm,
   validateReleaseSuffix,
@@ -108,6 +105,7 @@ function toRunSummary(run: Run): RunSummary {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     exitCode: run.exitCode,
+    note: run.note,
     archiveName: run.archiveName,
     archiveSize: run.archiveSize,
     error: run.error,
@@ -677,7 +675,7 @@ export default function App() {
   }, [canSave, saveProject, saving, starting]);
 
   const startPackaging = useCallback(
-    async (suffix?: string, uploadAfter = false) => {
+    async (suffix?: string, uploadAfter = false, note = "") => {
       if (saving || starting || anyProjectRunning) {
         return;
       }
@@ -696,7 +694,11 @@ export default function App() {
 
       setStarting(true);
       try {
-        const run = await api.startRun(project.id, suffix, uploadAfter);
+        const run = await api.startRun(project.id, {
+          suffix,
+          upload: uploadAfter,
+          note,
+        });
         if (uploadAfter) {
           autoUploadRunRef.current = run.id;
         }
@@ -728,9 +730,7 @@ export default function App() {
           "info",
           uploadAfter
             ? "打包任务已启动，完成后自动上传七牛云"
-            : suffix
-              ? "带后缀打包任务已启动"
-              : "打包任务已启动",
+            : "打包任务已启动",
         );
       } catch (error) {
         notify("error", errorMessage(error));
@@ -754,18 +754,7 @@ export default function App() {
     ],
   );
 
-  const handleStart = useCallback(() => {
-    if (saving || starting) {
-      return;
-    }
-    if (anyProjectRunning) {
-      notify("info", "已有项目正在运行，请等待完成后再开始");
-      return;
-    }
-    void startPackaging();
-  }, [anyProjectRunning, notify, saving, startPackaging, starting]);
-
-  const handleSuffixStart = useCallback(() => {
+  const handleOpenRunDialog = useCallback(() => {
     if (saving || starting) {
       return;
     }
@@ -784,14 +773,16 @@ export default function App() {
     starting,
   ]);
 
-  const handleConfirmSuffixStart = useCallback(
-    (suffix: string, uploadAfter: boolean) => {
-      const validation = validateReleaseSuffix(suffix);
-      if (validation) {
-        notify("error", validation);
-        return;
+  const handleConfirmRun = useCallback(
+    (suffix: string, uploadAfter: boolean, note: string) => {
+      if (suffix) {
+        const validation = validateReleaseSuffix(suffix);
+        if (validation) {
+          notify("error", validation);
+          return;
+        }
       }
-      void startPackaging(normalizeReleaseName(suffix), uploadAfter);
+      void startPackaging(suffix || undefined, uploadAfter, note);
     },
     [notify, startPackaging],
   );
@@ -879,30 +870,6 @@ export default function App() {
       },
     });
   }, [notify, requestConfirmation, selectedRun]);
-
-  const handleStartWithUpload = useCallback(() => {
-    if (saving || starting) {
-      return;
-    }
-    if (anyProjectRunning) {
-      notify("info", "已有项目正在运行，请等待完成后再开始");
-      return;
-    }
-    if (!qiniuSettings?.configured) {
-      notify("info", "请先配置七牛云 AccessKey、SecretKey、Bucket 和访问域名");
-      void openQiniuSettings();
-      return;
-    }
-    void startPackaging(undefined, true);
-  }, [
-    anyProjectRunning,
-    notify,
-    openQiniuSettings,
-    qiniuSettings,
-    saving,
-    startPackaging,
-    starting,
-  ]);
 
   const handleSelectRun = useCallback(
     (runId: string) => {
@@ -1265,40 +1232,16 @@ export default function App() {
                   <button
                     type="button"
                     className={PACK_BUTTON_CLASS}
-                    onClick={() => void handleStart()}
+                    onClick={handleOpenRunDialog}
                     disabled={!canSave || anyProjectRunning || busy}
-                    aria-label="直接打包"
-                    title="直接打包"
+                    aria-label="开始打包"
+                    title="开始打包"
                   >
                     {starting || projectIsRunning ? (
                       <LoaderCircle className="animate-spin" size={16} />
                     ) : (
                       <Play size={16} fill="currentColor" strokeWidth={2} />
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    className={PACK_BUTTON_CLASS}
-                    onClick={handleStartWithUpload}
-                    disabled={!canSave || anyProjectRunning || busy}
-                    aria-label="打包并上传七牛云"
-                    title="打包并上传七牛云"
-                  >
-                    {starting || projectIsRunning ? (
-                      <LoaderCircle className="animate-spin" size={16} />
-                    ) : (
-                      <CloudUpload size={16} strokeWidth={1.9} aria-hidden="true" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={PACK_BUTTON_CLASS}
-                    onClick={handleSuffixStart}
-                    disabled={!canSave || anyProjectRunning || busy}
-                    aria-label="带后缀打包"
-                    title="带后缀打包"
-                  >
-                    <PackagePlus size={16} strokeWidth={1.9} aria-hidden="true" />
                   </button>
                 </div>
 
@@ -1524,7 +1467,7 @@ export default function App() {
         </div>
       )}
 
-      <SuffixRunDialog
+      <RunDialog
         open={suffixDialogOpen}
         initialSuffix={startSuffix}
         busy={busy}
@@ -1534,7 +1477,7 @@ export default function App() {
             setSuffixDialogOpen(false);
           }
         }}
-        onConfirm={handleConfirmSuffixStart}
+        onConfirm={handleConfirmRun}
       />
 
       <QiniuSettingsDialog

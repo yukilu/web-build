@@ -1,30 +1,36 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { LoaderCircle, PackagePlus, Play, X } from "lucide-react";
+import { LoaderCircle, Play, X } from "lucide-react";
 import {
   normalizeReleaseName,
   validateReleaseSuffix,
 } from "../lib/projectForm";
 
-type SuffixRunDialogProps = {
+type RunDialogProps = {
   open: boolean;
   initialSuffix: string;
   busy: boolean;
   uploadReady: boolean;
   onCancel: () => void;
-  onConfirm: (suffix: string, uploadAfter: boolean) => void;
+  onConfirm: (suffix: string, uploadAfter: boolean, note: string) => void;
 };
 
-export function SuffixRunDialog({
+const fieldClass =
+  "h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-800 transition focus:border-orange-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-orange-500/10 disabled:opacity-60";
+const labelClass = "flex flex-col gap-1.5 text-sm font-medium text-slate-700";
+const hintClass = "text-sm font-normal text-slate-400";
+
+export function RunDialog({
   open,
   initialSuffix,
   busy,
   uploadReady,
   onCancel,
   onConfirm,
-}: SuffixRunDialogProps) {
+}: RunDialogProps) {
   const titleId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const suffixRef = useRef<HTMLInputElement>(null);
   const [suffix, setSuffix] = useState(initialSuffix);
+  const [note, setNote] = useState("");
   const [uploadAfter, setUploadAfter] = useState(false);
 
   useEffect(() => {
@@ -32,10 +38,11 @@ export function SuffixRunDialog({
       return;
     }
     setSuffix(initialSuffix);
-    setUploadAfter(true);
-    const timer = window.setTimeout(() => inputRef.current?.select(), 40);
+    setNote("");
+    setUploadAfter(uploadReady);
+    const timer = window.setTimeout(() => suffixRef.current?.focus(), 40);
     return () => window.clearTimeout(timer);
-  }, [open, initialSuffix]);
+  }, [open, initialSuffix, uploadReady]);
 
   useEffect(() => {
     if (!open) {
@@ -73,8 +80,8 @@ export function SuffixRunDialog({
         aria-labelledby={titleId}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && cleanSuffix && !suffixError) {
-            onConfirm(cleanSuffix, uploadAfter && uploadReady);
+          if (!busy && !suffixError) {
+            onConfirm(cleanSuffix, uploadAfter && uploadReady, note.trim());
           }
         }}
       >
@@ -84,13 +91,13 @@ export function SuffixRunDialog({
               className="grid size-10 shrink-0 place-items-center rounded-2xl bg-orange-50 text-orange-600 ring-1 ring-orange-100 ring-inset"
               aria-hidden="true"
             >
-              <PackagePlus size={19} strokeWidth={1.8} />
+              <Play size={18} fill="currentColor" strokeWidth={2} />
             </span>
             <h2
               id={titleId}
               className="truncate text-xl font-semibold tracking-tight text-slate-950"
             >
-              带后缀打包
+              开始打包
             </h2>
           </div>
           <button
@@ -104,57 +111,59 @@ export function SuffixRunDialog({
           </button>
         </div>
 
-        <div className="mt-5">
-          <span className="relative block">
+        <div className="mt-5 flex flex-col gap-3.5">
+          <label
+            className={`flex items-center gap-2 text-sm ${
+              uploadReady ? "text-slate-600" : "text-slate-400"
+            }`}
+          >
             <input
-              ref={inputRef}
-              id="start-suffix"
-              aria-label="打包文件名后缀"
+              type="checkbox"
+              checked={uploadAfter && uploadReady}
+              onChange={(event) => setUploadAfter(event.target.checked)}
+              disabled={busy || !uploadReady}
+              className="size-4 shrink-0 rounded border-slate-300 accent-orange-600"
+            />
+            上传七牛云
+            {!uploadReady && (
+              <span className={hintClass}>请先在七牛云设置中完成配置</span>
+            )}
+          </label>
+
+          <label className={labelClass}>
+            <span>
+              后缀 <span className={hintClass}>选填 · 拼在 ZIP 文件名里</span>
+            </span>
+            <input
+              ref={suffixRef}
               value={suffix}
               onChange={(event) => setSuffix(event.target.value)}
+              placeholder="例如 zhoushan_261105"
               maxLength={120}
               spellCheck={false}
               autoComplete="off"
               disabled={busy}
-              className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 pr-10 font-mono text-sm text-slate-800 transition focus:border-orange-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-orange-500/10 disabled:opacity-60"
+              className={`${fieldClass} font-mono`}
             />
-            {suffix && (
-              <button
-                type="button"
-                className="absolute top-1/2 right-2 grid size-7 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-40"
-                onClick={() => {
-                  setSuffix("");
-                  inputRef.current?.focus();
-                }}
-                disabled={busy}
-                aria-label="清空后缀"
-              >
-                <X size={14} strokeWidth={2} />
-              </button>
-            )}
-          </span>
+          </label>
           {suffixError && (
-            <p className="mt-1.5 text-sm text-rose-600">{suffixError}</p>
+            <p className="-mt-2 text-sm text-rose-600">{suffixError}</p>
           )}
-        </div>
 
-        <label
-          className={`mt-3 flex items-center gap-2 text-sm ${
-            uploadReady ? "text-slate-600" : "text-slate-400"
-          }`}
-        >
-          <input
-            type="checkbox"
-            checked={uploadAfter && uploadReady}
-            onChange={(event) => setUploadAfter(event.target.checked)}
-            disabled={busy || !uploadReady}
-            className="size-4 shrink-0 rounded border-slate-300 accent-orange-600"
-          />
-          上传七牛云
-          <span className="text-slate-400">
-            {uploadReady ? "打包成功后自动上传" : "请先在七牛云设置中完成配置"}
-          </span>
-        </label>
+          <label className={labelClass}>
+            <span>
+              备注 <span className={hintClass}>选填 · 显示在运行记录里</span>
+            </span>
+            <input
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="例如 修复登录页样式"
+              maxLength={120}
+              disabled={busy}
+              className={fieldClass}
+            />
+          </label>
+        </div>
 
         <div className="mt-6 flex justify-end gap-2">
           <button
@@ -168,7 +177,7 @@ export function SuffixRunDialog({
           <button
             type="submit"
             className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-orange-600 px-4 text-sm font-semibold text-white shadow-sm shadow-orange-600/20 transition hover:bg-orange-500 disabled:opacity-45 disabled:shadow-none"
-            disabled={busy || !cleanSuffix || Boolean(suffixError)}
+            disabled={busy || Boolean(suffixError)}
           >
             {busy ? (
               <LoaderCircle className="animate-spin" size={15} />

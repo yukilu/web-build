@@ -26,6 +26,7 @@ export interface RunSummary {
   startedAt: string;
   finishedAt: string | null;
   exitCode: number | null;
+  note: string;
   archiveName: string | null;
   archiveSize: number | null;
   error: string | null;

@@ -29,6 +29,11 @@ def _heading(title: str) -> str:
     return f'### <font color="{TITLE_COLOR}">{title}</font>'
 
 
+def _compose(lines: list[str]) -> str:
+    """Heading as its own block, remaining fields joined with tight <br> breaks."""
+    return lines[0] + "\n" + "<br>".join(lines[1:])
+
+
 def status() -> dict[str, Any]:
     config = _config()
     return {
@@ -107,7 +112,7 @@ def test(payload: dict[str, Any]) -> None:
     ]
     message = {
         "msgtype": "markdown",
-        "markdown": {"title": title, "text": "\n\n".join(lines)},
+        "markdown": {"title": title, "text": _compose(lines)},
     }
     error = _post(_sign_url(webhook, secret), message)
     if error:
@@ -171,7 +176,7 @@ def _format_time() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def notify_start(project_name: str) -> str | None:
+def notify_start(project_name: str, note: str = "") -> str | None:
     """Return None when disabled, "" when sent, otherwise the error message."""
     config = _config()
     if not config["enabled"] or not config["webhook"]:
@@ -181,11 +186,13 @@ def notify_start(project_name: str) -> str | None:
         _heading(title),
         f"项目：{project_name or '未命名项目'}",
         f'状态：<font color="{START_COLOR}">开始</font>',
-        f"时间：{_format_time()}",
     ]
+    if note:
+        lines.append(f"备注：{note}")
+    lines.append(f"时间：{_format_time()}")
     payload = {
         "msgtype": "markdown",
-        "markdown": {"title": title, "text": "\n\n".join(lines)},
+        "markdown": {"title": title, "text": _compose(lines)},
     }
     return _post(_sign_url(config["webhook"], config["secret"]), payload)
 
@@ -205,18 +212,20 @@ def notify_run(run: dict[str, Any], project_name: str) -> str | None:
         f"项目：{project_name or '未命名项目'}",
         f"状态：{status}",
     ]
+    if run.get("note"):
+        lines.append(f"备注：{run['note']}")
     duration = _format_duration(run.get("startedAt"), run.get("finishedAt"))
     if duration:
         lines.append(f"用时：{duration}")
     if not success and run.get("error"):
         lines.append(f"原因：{run['error']}")
     if run.get("uploadUrl"):
-        lines.append(f"七牛云：{run['uploadUrl']}")
+        lines.append(f"七牛：{run['uploadUrl']}")
     elif run.get("archiveName"):
         lines.append(f"zip：{run['archiveName']}")
     lines.append(f"时间：{_format_time()}")
     payload = {
         "msgtype": "markdown",
-        "markdown": {"title": title, "text": "\n\n".join(lines)},
+        "markdown": {"title": title, "text": _compose(lines)},
     }
     return _post(_sign_url(config["webhook"], config["secret"]), payload)

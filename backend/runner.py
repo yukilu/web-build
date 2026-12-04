@@ -624,6 +624,11 @@ def _execute_run(active: ActiveRun) -> None:
                 else:
                     log("[packforge] 未找到 ax-config 目录，跳过整理。\n")
 
+            site_map_dir = os.path.join(release_stage, "ax-site-map")
+            if os.path.isdir(site_map_dir):
+                shutil.rmtree(site_map_dir)
+                log("[packforge] 已移除发布目录中的 ax-site-map\n")
+
             log(f"[packforge] 正在压缩：{final_base}.zip\n")
 
             def on_compress_progress(percent: int) -> None:
@@ -706,9 +711,9 @@ def _execute_run(active: ActiveRun) -> None:
     _send_dingtalk(active)
 
 
-def _send_start_dingtalk(run_id: str, project_name: str) -> None:
+def _send_start_dingtalk(run_id: str, project_name: str, note: str) -> None:
     try:
-        result = dingtalk.notify_start(project_name)
+        result = dingtalk.notify_start(project_name, note)
     except Exception:  # noqa: BLE001 - notification must never break a run
         return
     if result is None:
@@ -755,7 +760,7 @@ def _run_thread(active: ActiveRun) -> None:
             _running_projects.pop(active.project["id"], None)
 
 
-def start_run(project: dict, upload_after: bool = False) -> dict:
+def start_run(project: dict, upload_after: bool = False, note: str = "") -> dict:
     run_id = str(uuid.uuid4())
     started_at = iso_now()
     initial_log = "[packforge] 任务已进入队列，正在启动...\n"
@@ -775,7 +780,7 @@ def start_run(project: dict, upload_after: bool = False) -> dict:
         _active_runs[run_id] = active
 
     try:
-        store.create_run(run_id, project["id"], started_at, initial_log)
+        store.create_run(run_id, project["id"], started_at, initial_log, note)
     except Exception:
         with _active_lock:
             _active_runs.pop(run_id, None)
@@ -791,7 +796,7 @@ def start_run(project: dict, upload_after: bool = False) -> dict:
 
     threading.Thread(
         target=_send_start_dingtalk,
-        args=(run_id, project.get("name", "")),
+        args=(run_id, project.get("name", ""), note),
         name=f"dingtalk-start-{run_id[:8]}",
         daemon=True,
     ).start()

@@ -126,7 +126,7 @@ export function RunHistory({
             <span>按时间倒序</span>
           </div>
           <ul className="terminal-scroll mt-1 flex max-h-[520px] flex-col gap-1 overflow-y-auto pr-1">
-            {runs.map((run, index) => {
+            {runs.map((run) => {
               const selected = selectedRunId === run.id;
               return (
                 <li
@@ -158,31 +158,37 @@ export function RunHistory({
                       )}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
-                      <span className="flex items-center gap-2 text-[12px] font-semibold text-slate-700">
-                        <span>{formatDateTime(run.startedAt)}</span>
-                        {index === 0 && (
-                          <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[12px] font-semibold tracking-wide text-orange-600">
-                            LATEST
+                      <span className="flex min-w-0 items-center gap-2 text-[12px] font-semibold text-slate-700">
+                        <span className="shrink-0">{formatDateTime(run.startedAt)}</span>
+                        {run.note && (
+                          <span
+                            className="max-w-[9rem] shrink-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[12px] font-medium text-slate-500"
+                            title={run.note}
+                          >
+                            {run.note}
                           </span>
                         )}
                       </span>
-                      <span className="flex flex-wrap items-center gap-x-1.5 font-mono text-[12px] leading-4 text-slate-400">
-                        <span>{formatDuration(run.startedAt, run.finishedAt, now)}</span>
+                      <span className="flex min-w-0 items-center gap-x-1.5 text-[12px] leading-4 text-slate-400 tabular-nums">
+                        <span className="shrink-0">{formatDuration(run.startedAt, run.finishedAt, now)}</span>
                         {run.archiveSize !== null && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span>{formatBytes(run.archiveSize)}</span>
                           </>
                         )}
+                        {run.status === "failed" && run.error && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className="min-w-0 truncate text-rose-600"
+                              title={run.error}
+                            >
+                              {run.error}
+                            </span>
+                          </>
+                        )}
                       </span>
-                      {run.status === "failed" && run.error && (
-                        <span
-                          className="line-clamp-1 text-[12px] leading-4 text-rose-600"
-                          title={run.error}
-                        >
-                          {run.error}
-                        </span>
-                      )}
                     </span>
                   </button>
                   {run.uploadUrl ? (

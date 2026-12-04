@@ -586,12 +586,16 @@ def begin_run(
     if not isinstance(upload_after, bool):
         raise ApiError(400, "上传参数不正确")
 
+    note = _read_string(payload, "note").strip()
+    if len(note) > 120:
+        raise ApiError(400, "备注不能超过 120 个字符")
+
     try:
         prepare_git_branch(project["projectDir"], project["branch"])
     except GitPreflightError as error:
         raise ApiError(400, str(error)) from error
     try:
-        return start_run(run_project, upload_after=upload_after)
+        return start_run(run_project, upload_after=upload_after, note=note)
     except RunConflictError as error:
         raise ApiError(409, str(error)) from error
 

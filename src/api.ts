@@ -116,12 +116,16 @@ export const api = {
     request<void>(`/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listRuns: (projectId: string) =>
     request<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`),
-  startRun: (projectId: string, suffix?: string, uploadAfter?: boolean) =>
+  startRun: (
+    projectId: string,
+    options: { suffix?: string; upload?: boolean; note?: string } = {},
+  ) =>
     request<Run>(`/projects/${encodeURIComponent(projectId)}/runs`, {
       method: "POST",
       body: JSON.stringify({
-        ...(suffix ? { suffix } : {}),
-        ...(uploadAfter ? { upload: true } : {}),
+        ...(options.suffix ? { suffix: options.suffix } : {}),
+        ...(options.upload ? { upload: true } : {}),
+        ...(options.note ? { note: options.note } : {}),
       }),
     }),
   getRun: (runId: string) =>
