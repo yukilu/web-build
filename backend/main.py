@@ -14,7 +14,14 @@ from fastapi import BackgroundTasks, Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, dingtalk, qiniu_upload, service_control
+from . import (
+    auth,
+    dingtalk,
+    file_transfer,
+    qiniu_upload,
+    secure_store,
+    service_control,
+)
 from .config import APP_VERSION, CLIENT_DIST, HOST, LOCAL_URL_HOST, PORT
 from .db import store
 from .directories import (
@@ -98,6 +105,10 @@ async def lifespan(_app: FastAPI):
             flush=True,
         )
     auth.ensure_default_admin()
+    try:
+        secure_store.migrate_in_place(("qiniu_sk", "dingtalk_secret"))
+    except Exception as error:  # noqa: BLE001 - never block startup on migration
+        print(f"[packforge] Secrets migration skipped: {error}", flush=True)
     print(
         f"[packforge] Local service started: http://{LOCAL_URL_HOST}:{PORT} "
         f"(Python {platform.python_version()})",
@@ -585,6 +596,10 @@ def begin_run(
     if not isinstance(upload_after, bool):
         raise ApiError(400, "上传参数不正确")
 
+    transfer_after = payload.get("transfer", False)
+    if not isinstance(transfer_after, bool):
+        raise ApiError(400, "文件中转参数不正确")
+
     note = _read_string(payload, "note").strip()
     if len(note) > 120:
         raise ApiError(400, "备注不能超过 120 个字符")
@@ -594,7 +609,12 @@ def begin_run(
     except GitPreflightError as error:
         raise ApiError(400, str(error)) from error
     try:
-        return start_run(run_project, upload_after=upload_after, note=note)
+        return start_run(
+            run_project,
+            upload_after=upload_after,
+            transfer_after=transfer_after,
+            note=note,
+        )
     except RunConflictError as error:
         raise ApiError(409, str(error)) from error
 
@@ -607,6 +627,9 @@ async def get_run(run_id: str):
     upload_progress = qiniu_upload.get_upload_progress(run_id)
     if upload_progress is not None:
         run["uploadProgress"] = upload_progress
+    transfer_progress = file_transfer.get_transfer_progress(run_id)
+    if transfer_progress is not None:
+        run["transferProgress"] = transfer_progress
     return run
 
 
@@ -622,6 +645,17 @@ def cancel_active_run(run_id: str):
     except RunNotRunningError as error:
         raise ApiError(409, str(error)) from error
     return {"ok": True}
+
+
+@app.get("/api/settings/transfer")
+async def get_transfer_status():
+    return file_transfer.status()
+
+
+@app.put("/api/settings/transfer")
+async def update_transfer_settings(request: Request):
+    body = await _read_json_object(request)
+    return file_transfer.save_credentials(body)
 
 
 @app.get("/api/settings/qiniu")

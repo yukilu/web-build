@@ -181,6 +181,23 @@ export function LogTerminal({ run, loading }: LogTerminalProps) {
         </div>
       )}
 
+      {typeof run?.transferProgress === "number" && (
+        <div className="flex shrink-0 items-center gap-3 border-t border-white/10 bg-white/[0.03] px-4 py-2">
+          <span className="shrink-0 text-sm text-slate-400">
+            正在上传文件中转
+          </span>
+          <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-violet-500 transition-all duration-300"
+              style={{ width: `${run.transferProgress}%` }}
+            />
+          </div>
+          <span className="font-console shrink-0 text-sm text-violet-400">
+            {run.transferProgress}%
+          </span>
+        </div>
+      )}
+
       {run?.uploadStatus === "failed" && run.uploadError && (
         <div className="flex items-start gap-2.5 border-t border-rose-500/15 bg-rose-500/10 px-4 py-2.5 text-sm leading-5 text-rose-200">
           <CircleAlert size={16} strokeWidth={2} className="mt-0.5 shrink-0" aria-hidden="true" />

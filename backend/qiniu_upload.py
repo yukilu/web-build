@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from qiniu import Auth, put_file
 
+from . import secure_store
 from .db import iso_now, store
 from .errors import ApiError
 
@@ -18,7 +19,7 @@ def _config() -> dict[str, Any]:
     settings = store.get_settings()
     return {
         "ak": settings.get("qiniu_ak", ""),
-        "sk": settings.get("qiniu_sk", ""),
+        "sk": secure_store.read_setting(settings.get("qiniu_sk", "")),
         "bucket": settings.get("qiniu_bucket", ""),
         "domain": settings.get("qiniu_domain", ""),
         "prefix": settings.get("qiniu_prefix", ""),
@@ -94,7 +95,7 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
         "qiniu_prefix": prefix,
     }
     if sk:
-        values["qiniu_sk"] = sk
+        values["qiniu_sk"] = secure_store.protect(sk)
     store.set_settings(values)
     return status()
 

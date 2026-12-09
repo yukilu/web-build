@@ -27,6 +27,8 @@ import type {
   Run,
   RunSummary,
   SessionUser,
+  TransferSettings,
+  TransferSettingsInput,
 } from "../shared/types";
 import { api } from "./api";
 import { AccountsPage } from "./components/AccountsPage";
@@ -35,7 +37,7 @@ import { DingtalkSettingsDialog } from "./components/DingtalkSettingsDialog";
 import { LoginPage } from "./components/LoginPage";
 import { LogTerminal } from "./components/LogTerminal";
 import { ProjectEditor } from "./components/ProjectEditor";
-import { QiniuSettingsDialog } from "./components/QiniuSettingsDialog";
+import { UploadSettingsDialog } from "./components/UploadSettingsDialog";
 import { RunHistory } from "./components/RunHistory";
 import { RunDialog } from "./components/RunDialog";
 import { Sidebar } from "./components/Sidebar";
@@ -112,6 +114,7 @@ function toRunSummary(run: Run): RunSummary {
     uploadStatus: run.uploadStatus,
     uploadUrl: run.uploadUrl,
     uploadedAt: run.uploadedAt,
+    transferUrl: run.transferUrl,
   };
 }
 
@@ -159,6 +162,18 @@ export default function App() {
   const [restarting, setRestarting] = useState(false);
   const [suffixDialogOpen, setSuffixDialogOpen] = useState(false);
   const [startSuffix, setStartSuffix] = useState("");
+  const [transferStatus, setTransferStatus] = useState<TransferSettings>({
+    available: false,
+    reason: "",
+    host: "",
+    port: "22",
+    username: "",
+    remoteDirectory: "",
+    publicUrlBase: "",
+    hasSshPassword: false,
+    hasSudoPassword: false,
+  });
+  const [transferSaving, setTransferSaving] = useState(false);
   const [qiniuDialogOpen, setQiniuDialogOpen] = useState(false);
   const [qiniuSettings, setQiniuSettings] = useState<QiniuSettings | null>(null);
   const [qiniuSaving, setQiniuSaving] = useState(false);
@@ -675,7 +690,12 @@ export default function App() {
   }, [canSave, saveProject, saving, starting]);
 
   const startPackaging = useCallback(
-    async (suffix?: string, uploadAfter = false, note = "") => {
+    async (
+      suffix?: string,
+      uploadAfter = false,
+      transferAfter = false,
+      note = "",
+    ) => {
       if (saving || starting || anyProjectRunning) {
         return;
       }
@@ -697,6 +717,7 @@ export default function App() {
         const run = await api.startRun(project.id, {
           suffix,
           upload: uploadAfter,
+          transfer: transferAfter,
           note,
         });
         if (uploadAfter) {
@@ -728,8 +749,8 @@ export default function App() {
         }
         notify(
           "info",
-          uploadAfter
-            ? "打包任务已启动，完成后自动上传七牛云"
+          uploadAfter || transferAfter
+            ? "打包任务已启动，完成后自动上传"
             : "打包任务已启动",
         );
       } catch (error) {
@@ -754,13 +775,22 @@ export default function App() {
     ],
   );
 
-  const handleOpenRunDialog = useCallback(() => {
+  const handleOpenRunDialog = useCallback(async () => {
     if (saving || starting) {
       return;
     }
     if (anyProjectRunning) {
       notify("info", "已有项目正在运行，请等待完成后再开始");
       return;
+    }
+    try {
+      setTransferStatus(await api.getTransferStatus());
+    } catch {
+      setTransferStatus((previous) => ({
+        ...previous,
+        available: false,
+        reason: "无法检查文件中转站状态",
+      }));
     }
     setStartSuffix(selectedProject?.releaseSuffix ?? form.releaseSuffix ?? "");
     setSuffixDialogOpen(true);
@@ -774,7 +804,12 @@ export default function App() {
   ]);
 
   const handleConfirmRun = useCallback(
-    (suffix: string, uploadAfter: boolean, note: string) => {
+    (
+      suffix: string,
+      uploadAfter: boolean,
+      transferAfter: boolean,
+      note: string,
+    ) => {
       if (suffix) {
         const validation = validateReleaseSuffix(suffix);
         if (validation) {
@@ -782,16 +817,21 @@ export default function App() {
           return;
         }
       }
-      void startPackaging(suffix, uploadAfter, note);
+      void startPackaging(suffix, uploadAfter, transferAfter, note);
     },
     [notify, startPackaging],
   );
 
-  const openQiniuSettings = useCallback(async () => {
+  const openUploadSettings = useCallback(async () => {
     try {
       setQiniuSettings(await api.getQiniuSettings());
     } catch (error) {
       notify("error", errorMessage(error));
+    }
+    try {
+      setTransferStatus(await api.getTransferStatus());
+    } catch {
+      /* 状态读取失败时保留默认值，弹窗会显示未配置原因 */
     }
     setQiniuDialogOpen(true);
   }, [notify]);
@@ -848,6 +888,23 @@ export default function App() {
         notify("error", errorMessage(error));
       } finally {
         setQiniuSaving(false);
+      }
+    },
+    [notify],
+  );
+
+  const handleSaveTransfer = useCallback(
+    async (input: TransferSettingsInput) => {
+      setTransferSaving(true);
+      try {
+        const saved = await api.saveTransferSettings(input);
+        setTransferStatus(saved);
+        setQiniuDialogOpen(false);
+        notify("success", "上传设置已保存");
+      } catch (error) {
+        notify("error", errorMessage(error));
+      } finally {
+        setTransferSaving(false);
       }
     },
     [notify],
@@ -1332,9 +1389,9 @@ export default function App() {
                   <button
                     type="button"
                     className="grid size-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white/80 text-slate-500 shadow-sm transition hover:border-sky-200 hover:bg-sky-50 hover:text-sky-600"
-                    onClick={() => void openQiniuSettings()}
-                    aria-label="七牛云设置"
-                    title="七牛云设置"
+                    onClick={() => void openUploadSettings()}
+                    aria-label="上传设置"
+                    title="上传设置"
                   >
                     <CloudCog size={16} strokeWidth={1.9} aria-hidden="true" />
                   </button>
@@ -1472,6 +1529,8 @@ export default function App() {
         initialSuffix={startSuffix}
         busy={busy}
         uploadReady={qiniuSettings?.configured ?? false}
+        transferAvailable={transferStatus.available}
+        transferReason={transferStatus.reason}
         onCancel={() => {
           if (!busy) {
             setSuffixDialogOpen(false);
@@ -1480,16 +1539,19 @@ export default function App() {
         onConfirm={handleConfirmRun}
       />
 
-      <QiniuSettingsDialog
+      <UploadSettingsDialog
         open={qiniuDialogOpen}
-        settings={qiniuSettings}
-        saving={qiniuSaving}
-        onSave={(input) => void handleSaveQiniu(input)}
+        qiniu={qiniuSettings}
+        qiniuSaving={qiniuSaving}
+        transfer={transferStatus}
+        transferSaving={transferSaving}
+        onSaveQiniu={(input) => void handleSaveQiniu(input)}
+        onSaveTransfer={(input) => void handleSaveTransfer(input)}
         onTestNotification={() =>
           handleTestDingtalk({ enabled: false, webhook: "", secret: "" })
         }
         onClose={() => {
-          if (!qiniuSaving) {
+          if (!qiniuSaving && !transferSaving) {
             setQiniuDialogOpen(false);
           }
         }}

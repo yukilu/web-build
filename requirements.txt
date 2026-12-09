@@ -2,3 +2,4 @@ fastapi==0.159.1
 # 不用 [standard]：它会引入 PyYAML，而 PyYAML 暂无 Python 3.15 的预编译轮子（需 MSVC 编译）
 uvicorn==0.54.0
 qiniu==7.18.0
+paramiko==5.1.0

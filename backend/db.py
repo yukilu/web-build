@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS runs (
   upload_url TEXT,
   upload_key TEXT,
   upload_error TEXT,
-  uploaded_at TEXT
+  uploaded_at TEXT,
+  transfer_url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_project_started
@@ -120,6 +121,7 @@ def _to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
         "uploadStatus": row["upload_status"],
         "uploadUrl": row["upload_url"],
         "uploadedAt": row["uploaded_at"],
+        "transferUrl": row["transfer_url"],
     }
 
 
@@ -228,6 +230,8 @@ class Store:
             self._db.execute(
                 "ALTER TABLE runs ADD COLUMN note TEXT NOT NULL DEFAULT ''"
             )
+        if "transfer_url" not in columns:
+            self._db.execute("ALTER TABLE runs ADD COLUMN transfer_url TEXT")
         for column in (
             "upload_status",
             "upload_url",
@@ -327,6 +331,14 @@ class Store:
                     uploaded_at,
                     run_id,
                 ),
+            )
+            self._db.commit()
+
+    def set_run_transfer(self, run_id: str, url: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE runs SET transfer_url = ? WHERE id = ?",
+                (url, run_id),
             )
             self._db.commit()
 
@@ -473,7 +485,7 @@ class Store:
                 """
                 SELECT id, project_id, status, started_at, finished_at,
                        exit_code, note, archive_path, archive_size, error,
-                       upload_status, upload_url, uploaded_at
+                       upload_status, upload_url, uploaded_at, transfer_url
                 FROM runs
                 WHERE project_id = ?
                 ORDER BY started_at DESC, rowid DESC

@@ -12,6 +12,8 @@ import type {
   Run,
   RunSummary,
   SessionUser,
+  TransferSettings,
+  TransferSettingsInput,
 } from "../shared/types";
 
 export class ApiError extends Error {
@@ -118,15 +120,28 @@ export const api = {
     request<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`),
   startRun: (
     projectId: string,
-    options: { suffix?: string; upload?: boolean; note?: string } = {},
+    options: {
+      suffix?: string;
+      upload?: boolean;
+      transfer?: boolean;
+      note?: string;
+    } = {},
   ) =>
     request<Run>(`/projects/${encodeURIComponent(projectId)}/runs`, {
       method: "POST",
       body: JSON.stringify({
         ...(options.suffix !== undefined ? { suffix: options.suffix } : {}),
         ...(options.upload ? { upload: true } : {}),
+        ...(options.transfer ? { transfer: true } : {}),
         ...(options.note ? { note: options.note } : {}),
       }),
+    }),
+  getTransferStatus: () =>
+    request<TransferSettings>("/settings/transfer"),
+  saveTransferSettings: (input: TransferSettingsInput) =>
+    request<TransferSettings>("/settings/transfer", {
+      method: "PUT",
+      body: JSON.stringify(input),
     }),
   getRun: (runId: string) =>
     request<Run>(`/runs/${encodeURIComponent(runId)}`),

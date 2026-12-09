@@ -33,6 +33,7 @@ export interface RunSummary {
   uploadStatus?: UploadStatus | null;
   uploadUrl?: string | null;
   uploadedAt?: string | null;
+  transferUrl?: string | null;
 }
 
 export interface Run extends RunSummary {
@@ -40,6 +41,7 @@ export interface Run extends RunSummary {
   compressProgress?: number | null;
   uploadError?: string | null;
   uploadProgress?: number | null;
+  transferProgress?: number | null;
 }
 
 export interface QiniuSettings {
@@ -61,6 +63,23 @@ export interface DingtalkSettingsInput {
   enabled: boolean;
   webhook: string;
   secret: string;
+}
+
+export interface TransferSettings {
+  available: boolean;
+  reason: string;
+  host: string;
+  port: string;
+  username: string;
+  remoteDirectory: string;
+  publicUrlBase: string;
+  hasSshPassword: boolean;
+  hasSudoPassword: boolean;
+}
+
+export interface TransferSettingsInput {
+  sshPassword: string;
+  sudoPassword: string;
 }
 
 export interface QiniuSettingsInput {

@@ -10,8 +10,15 @@ type RunDialogProps = {
   initialSuffix: string;
   busy: boolean;
   uploadReady: boolean;
+  transferAvailable: boolean;
+  transferReason: string;
   onCancel: () => void;
-  onConfirm: (suffix: string, uploadAfter: boolean, note: string) => void;
+  onConfirm: (
+    suffix: string,
+    uploadAfter: boolean,
+    transferAfter: boolean,
+    note: string,
+  ) => void;
 };
 
 const fieldClass =
@@ -24,6 +31,8 @@ export function RunDialog({
   initialSuffix,
   busy,
   uploadReady,
+  transferAvailable,
+  transferReason,
   onCancel,
   onConfirm,
 }: RunDialogProps) {
@@ -32,6 +41,7 @@ export function RunDialog({
   const [suffix, setSuffix] = useState(initialSuffix);
   const [note, setNote] = useState("");
   const [uploadAfter, setUploadAfter] = useState(false);
+  const [transferAfter, setTransferAfter] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -40,6 +50,7 @@ export function RunDialog({
     setSuffix(initialSuffix);
     setNote("");
     setUploadAfter(uploadReady);
+    setTransferAfter(false);
     const timer = window.setTimeout(() => suffixRef.current?.focus(), 40);
     return () => window.clearTimeout(timer);
   }, [open, initialSuffix, uploadReady]);
@@ -81,7 +92,12 @@ export function RunDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (!busy && !suffixError) {
-            onConfirm(cleanSuffix, uploadAfter && uploadReady, note.trim());
+            onConfirm(
+              cleanSuffix,
+              uploadAfter && uploadReady,
+              transferAfter && transferAvailable,
+              note.trim(),
+            );
           }
         }}
       >
@@ -129,6 +145,26 @@ export function RunDialog({
               <span className={hintClass}>请先在七牛云设置中完成配置</span>
             )}
           </label>
+
+          <label
+            className={`flex items-center gap-2 text-sm ${
+              transferAvailable ? "text-slate-600" : "text-slate-400"
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={transferAfter && transferAvailable}
+              onChange={(event) => setTransferAfter(event.target.checked)}
+              disabled={busy || !transferAvailable}
+              className="size-4 shrink-0 rounded border-slate-300 accent-orange-600"
+            />
+            上传文件中转
+          </label>
+          {!transferAvailable && transferReason && (
+            <p className="-mt-2 text-[12px] leading-4 break-all text-rose-600">
+              {transferReason}
+            </p>
+          )}
 
           <label className={labelClass}>
             <span>

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from . import dingtalk, qiniu_upload
+from . import dingtalk, file_transfer, qiniu_upload
 from .db import iso_now, store
 
 MAX_LOG_CHARS = 4_000_000
@@ -37,6 +37,7 @@ class ActiveRun:
     log_truncated: bool = False
     compress_progress: int | None = None
     upload_after: bool = False
+    transfer_after: bool = False
     cancelled: bool = False
 
 
@@ -681,6 +682,18 @@ def _execute_run(active: ActiveRun) -> None:
                 raise RuntimeError(
                     f"打包已完成，但上传七牛云失败：{upload_error}"
                 )
+        if active.transfer_after:
+            log("\n[packforge] 打包完成，开始上传文件中转\n")
+            transfer_error = file_transfer.upload_archive(
+                active.id,
+                archive_path,
+                os.path.basename(archive_path),
+                log,
+            )
+            if transfer_error:
+                raise RuntimeError(
+                    f"打包已完成，但上传文件中转失败：{transfer_error}"
+                )
         seconds = f"{time.monotonic() - started:.1f}"
         log(f"[packforge] 任务成功 · 用时 {seconds}s\n")
     except Exception as error:
@@ -760,7 +773,12 @@ def _run_thread(active: ActiveRun) -> None:
             _running_projects.pop(active.project["id"], None)
 
 
-def start_run(project: dict, upload_after: bool = False, note: str = "") -> dict:
+def start_run(
+    project: dict,
+    upload_after: bool = False,
+    transfer_after: bool = False,
+    note: str = "",
+) -> dict:
     run_id = str(uuid.uuid4())
     started_at = iso_now()
     initial_log = "[packforge] 任务已进入队列，正在启动...\n"
@@ -769,6 +787,7 @@ def start_run(project: dict, upload_after: bool = False, note: str = "") -> dict
         project=project,
         log=initial_log,
         upload_after=upload_after,
+        transfer_after=transfer_after,
     )
 
     with _active_lock:

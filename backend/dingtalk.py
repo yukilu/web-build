@@ -8,6 +8,7 @@ import urllib.request
 from datetime import datetime
 from typing import Any
 
+from . import secure_store
 from .db import store
 from .errors import ApiError
 
@@ -20,7 +21,7 @@ def _config() -> dict[str, Any]:
     return {
         "enabled": settings.get("dingtalk_enabled", "0") == "1",
         "webhook": settings.get("dingtalk_webhook", ""),
-        "secret": settings.get("dingtalk_secret", ""),
+        "secret": secure_store.read_setting(settings.get("dingtalk_secret", "")),
     }
 
 
@@ -89,7 +90,7 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
         "dingtalk_webhook": webhook,
     }
     if secret:
-        values["dingtalk_secret"] = secret
+        values["dingtalk_secret"] = secure_store.protect(secret)
     store.set_settings(values)
     return status()
 
@@ -223,6 +224,8 @@ def notify_run(run: dict[str, Any], project_name: str) -> str | None:
         lines.append(f"七牛：{run['uploadUrl']}")
     elif run.get("archiveName"):
         lines.append(f"zip：{run['archiveName']}")
+    if run.get("transferUrl"):
+        lines.append(f"文件中转：{run['transferUrl']}")
     lines.append(f"时间：{_format_time()}")
     payload = {
         "msgtype": "markdown",
