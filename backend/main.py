@@ -569,9 +569,8 @@ def begin_run(
 
     run_project = {**project, "releaseSuffix": ""}
     if "suffix" in payload:
-        suffix = _validate_release_suffix(
-            _strip_zip_suffix(_read_string(payload, "suffix"))
-        )
+        raw_suffix = _strip_zip_suffix(_read_string(payload, "suffix")).strip()
+        suffix = _validate_release_suffix(raw_suffix) if raw_suffix else ""
         if suffix != project.get("releaseSuffix"):
             updated = store.update_project(
                 project_id,

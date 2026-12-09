@@ -718,12 +718,12 @@ export default function App() {
               ? {
                   ...item,
                   lastRun: summary,
-                  ...(suffix ? { releaseSuffix: suffix } : {}),
+                  ...(suffix !== undefined ? { releaseSuffix: suffix } : {}),
                 }
               : item,
           ),
         );
-        if (suffix) {
+        if (suffix !== undefined) {
           setForm((previous) => ({ ...previous, releaseSuffix: suffix }));
         }
         notify(
@@ -782,7 +782,7 @@ export default function App() {
           return;
         }
       }
-      void startPackaging(suffix || undefined, uploadAfter, note);
+      void startPackaging(suffix, uploadAfter, note);
     },
     [notify, startPackaging],
   );

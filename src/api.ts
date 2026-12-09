@@ -123,7 +123,7 @@ export const api = {
     request<Run>(`/projects/${encodeURIComponent(projectId)}/runs`, {
       method: "POST",
       body: JSON.stringify({
-        ...(options.suffix ? { suffix: options.suffix } : {}),
+        ...(options.suffix !== undefined ? { suffix: options.suffix } : {}),
         ...(options.upload ? { upload: true } : {}),
         ...(options.note ? { note: options.note } : {}),
       }),
