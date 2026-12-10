@@ -99,6 +99,27 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const RUN_DEFAULTS_KEY = "packforge.runDefaults";
+
+type RunDefaults = { upload: boolean; transfer: boolean; note: string };
+
+function readRunDefaults(): RunDefaults | null {
+  try {
+    const raw = localStorage.getItem(RUN_DEFAULTS_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<RunDefaults>;
+    return {
+      upload: Boolean(parsed.upload),
+      transfer: Boolean(parsed.transfer),
+      note: typeof parsed.note === "string" ? parsed.note.slice(0, 120) : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function toRunSummary(run: Run): RunSummary {
   return {
     id: run.id,
@@ -174,6 +195,9 @@ export default function App() {
     hasSudoPassword: false,
   });
   const [transferSaving, setTransferSaving] = useState(false);
+  const [runDefaults, setRunDefaults] = useState<RunDefaults | null>(() =>
+    readRunDefaults(),
+  );
   const [qiniuDialogOpen, setQiniuDialogOpen] = useState(false);
   const [qiniuSettings, setQiniuSettings] = useState<QiniuSettings | null>(null);
   const [qiniuSaving, setQiniuSaving] = useState(false);
@@ -816,6 +840,17 @@ export default function App() {
           notify("error", validation);
           return;
         }
+      }
+      const remembered: RunDefaults = {
+        upload: uploadAfter,
+        transfer: transferAfter,
+        note,
+      };
+      setRunDefaults(remembered);
+      try {
+        localStorage.setItem(RUN_DEFAULTS_KEY, JSON.stringify(remembered));
+      } catch {
+        /* localStorage 不可用时仅本次会话记住 */
       }
       void startPackaging(suffix, uploadAfter, transferAfter, note);
     },
@@ -1531,6 +1566,7 @@ export default function App() {
         uploadReady={qiniuSettings?.configured ?? false}
         transferAvailable={transferStatus.available}
         transferReason={transferStatus.reason}
+        defaults={runDefaults}
         onCancel={() => {
           if (!busy) {
             setSuffixDialogOpen(false);

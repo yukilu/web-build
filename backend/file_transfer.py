@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import posixpath
 import threading
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -210,12 +209,20 @@ def _remote_exists(client: paramiko.SSHClient, path: str) -> bool:
     return stdout.channel.recv_exit_status() == 0
 
 
+FDFS_MIN_FILENAME_LEN = 34  # nginx fastdfs-module rejects shorter names with 400
+
+
 def _pick_name(client: paramiko.SSHClient, remote_dir: str, filename: str) -> str:
-    target = posixpath.join(remote_dir, filename)
-    if not _remote_exists(client, target):
-        return filename
     stem, ext = posixpath.splitext(filename)
-    return f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}{ext}"
+    extra = ""
+    name = filename
+    while _remote_exists(client, posixpath.join(remote_dir, name)):
+        extra += "_" + uuid.uuid4().hex[:2]
+        name = f"{stem}{extra}{ext}"
+    missing = FDFS_MIN_FILENAME_LEN - len(name)
+    if missing > 0:
+        name = f"{stem}{extra}_{uuid.uuid4().hex[: max(missing - 1, 1)]}{ext}"
+    return name
 
 
 def _upload(

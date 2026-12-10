@@ -12,6 +12,7 @@ type RunDialogProps = {
   uploadReady: boolean;
   transferAvailable: boolean;
   transferReason: string;
+  defaults: { upload: boolean; transfer: boolean; note: string } | null;
   onCancel: () => void;
   onConfirm: (
     suffix: string,
@@ -33,6 +34,7 @@ export function RunDialog({
   uploadReady,
   transferAvailable,
   transferReason,
+  defaults,
   onCancel,
   onConfirm,
 }: RunDialogProps) {
@@ -48,12 +50,18 @@ export function RunDialog({
       return;
     }
     setSuffix(initialSuffix);
-    setNote("");
-    setUploadAfter(uploadReady);
-    setTransferAfter(false);
+    if (defaults) {
+      setNote(defaults.note);
+      setUploadAfter(defaults.upload && uploadReady);
+      setTransferAfter(defaults.transfer && transferAvailable);
+    } else {
+      setNote("");
+      setUploadAfter(uploadReady);
+      setTransferAfter(false);
+    }
     const timer = window.setTimeout(() => suffixRef.current?.focus(), 40);
     return () => window.clearTimeout(timer);
-  }, [open, initialSuffix, uploadReady]);
+  }, [open, initialSuffix, uploadReady, transferAvailable, defaults]);
 
   useEffect(() => {
     if (!open) {

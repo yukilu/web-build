@@ -256,7 +256,7 @@ ZIP 内部顶层文件夹默认与打包目录同名（如 `dist`），可通过
 
 - 配置直接复用该目录的 `.env`：`SSH_HOST`、`SSH_PORT`、`SSH_USERNAME`、`REMOTE_DIRECTORY`、`PUBLIC_URL_BASE`、`MAX_FILE_SIZE_MB`；可用环境变量 `PACKFORGE_TRANSFER_ENV` 指向别的配置文件。
 - 在右上角「上传设置 → 文件中转」页填写 SSH 密码和 sudo 密码，密码用 Windows DPAPI 按当前用户加密后存入本机 SQLite 的 `settings` 表（`transfer_ssh_password` / `transfer_sudo_password`），接口只返回「是否已保存」；也兼容该 `.env` 里的 `SSH_PASSWORD` / `SUDO_PASSWORD`。
-- 上传流程：SFTP 传到 `/tmp` → `sudo install` 写入 `REMOTE_DIRECTORY`（同名时追加时间戳）→ 临时文件清理。
+- 上传流程：SFTP 传到 `/tmp` → `sudo install` 写入 `REMOTE_DIRECTORY`；FastDFS 网关要求文件名（含扩展名）至少 34 个字符，不足时用随机字符补位，同名冲突也用随机字符去重；随机串以下划线开头（如 `client_test_261210_2f_0f75eb5e.zip`），不追加时间戳，本地 ZIP 名不受影响 → 临时文件清理。
 - 缺配置或凭据时，弹窗里的勾选框置灰并给出原因；上传失败会把本次任务标记为失败。
 
 ## 账号与登录
